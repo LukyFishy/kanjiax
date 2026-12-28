@@ -294,3 +294,31 @@ process.stdout.write(JSON.stringify({rankings, keywords: Object.fromEntries(
         for keyword, items in result["keywords"].items():
             ranks = analyze_search_results(keyword, items)["ranked"]
             self.assertEqual([[p["id"], p["worth_score"]] for p in ranks], result["rankings"][keyword])
+
+    def test_compare_prices_handles_none_coupon_price_and_empty_input(self):
+        from engine import compare_prices
+        res = compare_prices([
+            {"platform": "淘宝", "price": 100, "coupon_price": None},
+            {"platform": "京东", "price": 120, "coupon_price": 90},
+        ])
+        self.assertEqual(res["cheapest"]["platform"], "京东")
+        self.assertEqual(res["gap"], 10)
+        with self.assertRaises(ValueError):
+            compare_prices([])
+        with self.assertRaises(ValueError):
+            analyze_price_history([], 100)
+
+    def test_item_report_escapes_html_in_reason(self):
+        adapter = TbkAdapter("test", "test", "1")
+        item = {"id": "123", "name": "<b>测试</b>", "platform": "淘宝",
+                "price": 100, "coupon_price": 80, "volume": 10}
+        fake_decision = {"action": "等", "label": "测试", "reason": "<script>alert(1)</script>"}
+        with tempfile.TemporaryDirectory() as folder, chdir(folder), \
+                patch.object(TbkAdapter, "load", return_value=adapter), \
+                patch.object(adapter, "item_info", return_value=[item]), \
+                patch.object(main, "taobao_price_decision", return_value=fake_decision), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(main.main(["--item", "123"]), 0)
+            report = Path("report.html").read_text(encoding="utf-8")
+        self.assertNotIn("<script>alert(1)</script>", report)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", report)

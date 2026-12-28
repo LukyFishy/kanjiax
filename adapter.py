@@ -7,17 +7,19 @@
 # 联盟接口未提供评论正文与历史价格。历史价可由单品查询逐日记录。
 
 import hashlib
-import time
 import urllib.request
 import urllib.parse
 import json
 import os
 import re
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 
 from engine import read_number, read_price
 from net import fetch_json
+
+CST = timezone(timedelta(hours=8))  # 淘宝网关按北京时间校验时间戳
 
 
 def mapping(value):
@@ -139,6 +141,7 @@ def _taobao_product(item, *, detail=False):
     title = text_value(basic.get("title")).replace("<em>", "").replace("</em>", "").strip()
     price, checkout, price_source = _normalize_prices(price_info)
     url = text_value(basic.get("item_url") if detail else published.get("click_url"))
+    pict = text_value(basic.get("pict_url"))
     return {
         "id": identifier(item.get("item_id")),
         "name": title,
@@ -149,7 +152,7 @@ def _taobao_product(item, *, detail=False):
         "commission_rate": _commission_rate(published),
         "volume": read_number(published.get("daily_promotion_sales")),
         "url": "https:" + url if url.startswith("//") else url,
-        "pict_url": text_value(basic.get("pict_url")),
+        "pict_url": "https:" + pict if pict.startswith("//") else pict,
         "nick": text_value(basic.get("shop_title")),
         "brand": text_value(basic.get("brand_name")),
         "category": text_value(basic.get("category_name")),
@@ -172,9 +175,9 @@ class TbkAdapter:
     GATEWAY = "https://eco.taobao.com/router/rest"
 
     def __init__(self, app_key=None, app_secret=None, adzone_id=None):
-        self.app_key = app_key
-        self.app_secret = app_secret
-        self.adzone_id = str(adzone_id) if adzone_id else None
+        self.app_key = str(app_key).strip() if app_key is not None else ""
+        self.app_secret = str(app_secret).strip() if app_secret is not None else ""
+        self.adzone_id = str(adzone_id).strip() if adzone_id is not None else ""
 
     @classmethod
     def from_env(cls):
@@ -215,7 +218,7 @@ class TbkAdapter:
         sys_params = {
             "method": method,
             "app_key": self.app_key,
-            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "timestamp": datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S"),
             "format": "json",
             "v": "2.0",
             "sign_method": "md5",

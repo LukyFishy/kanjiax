@@ -1,3 +1,4 @@
+import http.client
 import io
 import ssl
 import unittest
@@ -29,6 +30,26 @@ class FetchJsonTests(unittest.TestCase):
         with patch("urllib.request.urlopen", fake):
             self.assertEqual(net.fetch_json("u", service="淘宝联盟", sleep=lambda s: None), {"ok": 1})
 
+    def test_retries_on_http_exception(self):
+        calls = [http.client.IncompleteRead(b"partial"), FakeResp(b'{"ok": 1}')]
+
+        def fake(req, timeout):
+            r = calls.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+
+        with patch("urllib.request.urlopen", fake):
+            self.assertEqual(net.fetch_json("u", service="淘宝联盟", sleep=lambda s: None), {"ok": 1})
+
+    def test_5xx_error_includes_status_code(self):
+        def fake(req, timeout):
+            raise urllib.error.HTTPError("u", 502, "Bad Gateway", {}, None)
+
+        with patch("urllib.request.urlopen", fake):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 502"):
+                net.fetch_json("u", service="淘宝联盟", sleep=lambda s: None)
+
     def test_gives_friendly_error_after_retries(self):
         def fake(req, timeout):
             raise urllib.error.URLError(TimeoutError("timed out"))
@@ -58,6 +79,14 @@ class CacheLimiterTests(unittest.TestCase):
         c = web.TTLCache(ttl=60)
         c.set("k", 1)
         self.assertEqual(c.get("k"), 1)
+
+    def test_cache_update_existing_key_does_not_evict_others(self):
+        c = web.TTLCache(ttl=60, max_items=2)
+        c.set("a", 1)
+        c.set("b", 2)
+        c.set("b", 20)
+        self.assertEqual(c.get("a"), 1)
+        self.assertEqual(c.get("b"), 20)
 
     def test_rate_limit(self):
         lim = web.RateLimiter(limit=2, window=60)

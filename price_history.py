@@ -13,6 +13,13 @@ from engine import read_price
 CHINA_TIME = timezone(timedelta(hours=8))
 
 
+def _to_china_time(dt):
+    """将 datetime 统一转换到北京时间；无时区信息时按北京时间处理。"""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=CHINA_TIME)
+    return dt.astimezone(CHINA_TIME)
+
+
 def _ensure_schema(connection):
     columns = {row[1] for row in connection.execute("PRAGMA table_info(price_observations)")}
     legacy = bool(columns) and "price_context" not in columns
@@ -49,7 +56,7 @@ def make_observation(product, *, specification="", eligibility="", observed_at=N
         raise ValueError("缺少商品 ID")
     if checkout is None:
         raise ValueError("缺少有效到手价")
-    now = (observed_at or datetime.now(CHINA_TIME)).astimezone(CHINA_TIME)
+    now = _to_china_time(observed_at) if observed_at is not None else datetime.now(CHINA_TIME)
     specification, eligibility = specification.strip(), eligibility.strip()
     if bool(specification) != bool(eligibility):
         raise ValueError("记录可比历史价时需同时核对规格和优惠条件")
@@ -74,7 +81,9 @@ def make_observation(product, *, specification="", eligibility="", observed_at=N
 
 
 def _upsert(connection, observation):
-    day = datetime.fromisoformat(observation["observed_at"]).astimezone(CHINA_TIME).date()
+    observed = _to_china_time(datetime.fromisoformat(observation["observed_at"]))
+    day = observed.date()
+    observed_iso = observed.isoformat()
     specification = observation["specification"]
     eligibility = observation["eligibility"]
     promotions = observation["promotions"]
@@ -94,7 +103,7 @@ def _upsert(connection, observation):
             checkout_price = excluded.checkout_price,
             promotions = excluded.promotions
         WHERE excluded.observed_at >= price_observations.observed_at
-    """, (*key, day.isoformat(), observation["observed_at"], observation["listed_price"],
+    """, (*key, day.isoformat(), observed_iso, observation["listed_price"],
           observation["checkout_price"], json.dumps(promotions, ensure_ascii=False)))
     return key, day, cursor.rowcount
 
@@ -129,6 +138,8 @@ def record_price(product, *, specification="", eligibility="",
 
 def write_json_atomic(target, data):
     """仅在文件完整写入后替换清单或发布报价。"""
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
     stream = NamedTemporaryFile(dir=target.parent, mode="w", encoding="utf-8", delete=False)
     temporary = Path(stream.name)
     try:
@@ -185,25 +196,34 @@ def reference_history(directory, item_id, *, response_id=None, today=None):
     """
     today = today or datetime.now(CHINA_TIME).date()
     start = today - timedelta(days=29)
-    aliases = {item_id}
-    if response_id:
-        aliases.add(response_id)
+    aliases = {x for x in (item_id, response_id) if x}
+    if not aliases:
+        return []
     latest = {}
     for path in Path(directory).glob("*.json"):
         prefix = archive_date_prefix(path.name)
         if prefix is not None and prefix < start:
             continue  # 文件名日期前缀早于 30 天窗口，整批跳过；解析不了的文件照旧读取
         try:
-            for row in json.loads(path.read_text(encoding="utf-8")):
-                observed = datetime.fromisoformat(row["observed_at"]).astimezone(CHINA_TIME)
-                price = read_price(row["checkout_price"])
-                day = observed.date()
-                matches = (row["item_id"] == item_id
-                           or (bool(response_id) and row["item_id"] == response_id)
-                           or row.get("response_id") in aliases)
-                if (matches and price and start <= day <= today
-                        and (day not in latest or observed > latest[day][0])):
-                    latest[day] = (observed, price)
-        except (OSError, ValueError, KeyError, TypeError):
+            rows = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             continue  # 单个损坏的归档不影响查询
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                observed = _to_china_time(datetime.fromisoformat(row["observed_at"]))
+                price = read_price(row["checkout_price"])
+                row_item_id = row["item_id"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            day = observed.date()
+            row_response_id = row.get("response_id")
+            matches = (row_item_id in aliases
+                       or (bool(row_response_id) and row_response_id in aliases))
+            if (matches and price and start <= day <= today
+                    and (day not in latest or observed > latest[day][0])):
+                latest[day] = (observed, price)
     return [{"date": day.isoformat(), "price": latest[day][1]} for day in sorted(latest)]

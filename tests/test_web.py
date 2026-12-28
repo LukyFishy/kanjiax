@@ -163,11 +163,18 @@ class WebApiTests(unittest.TestCase):
         self.assertTrue(any("满200减100元" in e for e in res["data"]["evidence"]))
 
     def test_vercel_api_handlers_are_loadable(self):
+        import importlib
         import importlib.util
         import sys
 
-        api_dir = Path(__file__).resolve().parents[1] / "api"
-        self.assertTrue((Path(__file__).resolve().parents[1] / "vercel.json").is_file())
+        root_dir = Path(__file__).resolve().parents[1]
+        api_dir = root_dir / "api"
+        self.assertTrue((root_dir / "vercel.json").is_file())
+        # 验证从项目根目录（Vercel 运行时方式）可直接导入
+        for name in ("status", "tbk", "item", "jd"):
+            mod = importlib.import_module(f"api.{name}")
+            self.assertTrue(callable(mod.handler))
+        # 验证从 api/ 目录也可直接导入
         sys.path.insert(0, str(api_dir))
         try:
             for name in ("status", "tbk", "item", "jd"):
@@ -183,7 +190,104 @@ class WebApiTests(unittest.TestCase):
         with patch.dict("os.environ", {"HOST": "0.0.0.0", "PORT": "10000"}, clear=False):
             host, port, open_browser = web.parse_server_args(["--no-browser"])
         self.assertEqual((host, port, open_browser), ("0.0.0.0", 10000, False))
+        self.assertEqual(web.parse_server_args(["--port=9090", "--no-browser"]), ("127.0.0.1", 9090, False))
         self.assertTrue((Path(__file__).resolve().parents[1] / "render.yaml").is_file())
+
+    def test_taobao_item_id_supports_mobile_urls_and_rejects_blank_id(self):
+        self.assertEqual(
+            web.taobao_item_id("https://h5.m.taobao.com/awp/core/detail.htm?id=123456"),
+            "123456",
+        )
+        self.assertEqual(
+            web.taobao_item_id("https://detail.m.tmall.com/item.htm?id=654321"),
+            "654321",
+        )
+        with self.assertRaises(ValueError):
+            web.taobao_item_id("https://item.taobao.com/item.htm?id=%20%20")
+
+    def test_adapter_credentials_strip_whitespace_and_use_cst_timestamp(self):
+        self.assertFalse(TbkAdapter("  ", "secret", "1").configured())
+        self.assertFalse(JdAdapter("  ", "secret").configured())
+        adapter = TbkAdapter(" k ", " s ", " 1 ")
+        self.assertEqual((adapter.app_key, adapter.app_secret, adapter.adzone_id), ("k", "s", "1"))
+        captured = {}
+
+        def fake_fetch(req, *, service):
+            captured["url"] = req.full_url
+            return {}
+
+        with patch("adapter.fetch_json", fake_fetch):
+            adapter._call("taobao.test", {})
+        from datetime import datetime
+        from urllib.parse import parse_qs, urlsplit
+        from adapter import CST
+        ts = parse_qs(urlsplit(captured["url"]).query)["timestamp"][0]
+        parsed_ts = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=CST)
+        self.assertLess(abs((datetime.now(CST) - parsed_ts).total_seconds()), 10)
+
+    def test_frontend_scripts_security_and_regressions(self):
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("需要 Node.js 校验前端脚本")
+        root = Path(__file__).resolve().parents[1]
+        script = r"""
+const fs = require("node:fs");
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+
+// 1. 检查 index.html 关键函数与状态修复
+const idxHtml = fs.readFileSync(process.argv[1], "utf8");
+const idxStart = idxHtml.indexOf("<script>") + "<script>".length;
+const idxEnd = idxHtml.lastIndexOf("</script>");
+const idxCode = idxHtml.slice(idxStart, idxEnd);
+// 语法检查 + 提取纯函数测试
+const sandbox = {
+  document: {
+    getElementById: () => ({ innerHTML: "", textContent: "", classList: { add(){}, remove(){}, contains(){ return false; } }, addEventListener(){}, querySelector(){ return null; }, focus(){}, showModal(){}, close(){} }),
+    querySelector: () => ({ addEventListener(){} }),
+    addEventListener: () => {},
+    title: "",
+  },
+  window: { scrollTo(){}, scrollY: 0 },
+  location: { protocol: "file:" },
+  fetch: async () => ({ ok: false, status: 500, text: async () => "" }),
+  URL,
+};
+vm.runInNewContext(idxCode + "\nthis.__test = { isTaobaoItemInput, fixLiveImg, liveRowHTML, renderReferenceHistory, openItem, state, backToResults };", sandbox);
+const t = sandbox.__test;
+assert.equal(t.isTaobaoItemInput("xWbeg99sktqad9x5yOiQbxsAt9-djGP3KNH0Pkr4wRvHW3"), true);
+assert.equal(t.isTaobaoItemInput("123456"), true);
+assert.equal(t.isTaobaoItemInput("降噪耳机"), false);
+assert.equal(t.fixLiveImg("javascript:alert(1)"), "");
+assert.equal(t.fixLiveImg("//img.alicdn.com/a.jpg"), "https://img.alicdn.com/a.jpg");
+const rowHtml = t.liveRowHTML({ platform: "淘宝", name: "耳机", price: 100, coupon_price: 80, discount_pct: 20, product: { nick: '<img src=x onerror=alert(1)>' } }, 0);
+assert.ok(!rowHtml.includes("<img src=x"));
+assert.ok(rowHtml.includes("&lt;img src=x"));
+const histHtml = t.renderReferenceHistory([{ date: "2026-12-20", price: 100 }, { date: "2026-12-21", price: 110 }, { date: "2026-12-22", price: 120 }]);
+assert.ok(!histHtml.includes("¥¥"));
+// JD state.evidence 不应被查看第 2 件商品清空
+t.state.items = [
+  { platform: "京东", id: "1", name: "A", price: 100, coupon_price: 60, discount_pct: 40, product: {} },
+  { platform: "京东", id: "2", name: "B", price: 100, coupon_price: 90, discount_pct: 10, product: {} },
+];
+t.state.decision = { action: "买", reason: "ok" };
+t.state.evidence = ["证据1"];
+t.openItem(1);
+assert.equal(JSON.stringify(t.state.evidence), JSON.stringify(["证据1"]));
+assert.equal(JSON.stringify(t.state.itemEvidence), JSON.stringify([]));
+t.openItem(0);
+assert.equal(JSON.stringify(t.state.itemEvidence), JSON.stringify(["证据1"]));
+
+// 2. 检查 web.html 脚本语法与 fixImg 安全校验
+const webHtml = fs.readFileSync(process.argv[2], "utf8");
+const wStart = webHtml.indexOf("<script>") + "<script>".length;
+const wEnd = webHtml.lastIndexOf("</script>");
+const webCode = webHtml.slice(wStart, wEnd);
+new vm.Script(webCode);
+assert.ok(webCode.includes('if (!kw) return { ok: false, error: "请输入搜索关键词" };'));
+"""
+        subprocess.run(["node", "-e", script, str(root / "index.html"), str(root / "web.html")], check=True)
 
 
 if __name__ == "__main__":

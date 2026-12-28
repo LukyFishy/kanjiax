@@ -57,3 +57,18 @@ class ReferenceHistoryTest(unittest.TestCase):
             self.assertEqual(
                 [p["price"] for p in reference_history(folder, "x", response_id="other-list", today=today)],
                 [20])
+
+    def test_empty_id_and_partial_corrupt_archive_rows(self):
+        from price_history import write_json_atomic
+        with tempfile.TemporaryDirectory() as folder:
+            target = str(Path(folder, "sub", "2026-12-20T100000-1.json"))
+            write_json_atomic(target, [
+                {"item_id": "bad"},  # 缺少字段，不应影响同文件后续行
+                {"item_id": "a", "response_id": "", "checkout_price": 42,
+                 "observed_at": "2026-12-20T10:00:00+08:00"},
+            ])
+            today = date(2026, 12, 23)
+            self.assertEqual(reference_history(Path(folder, "sub"), "", today=today), [])
+            self.assertEqual(
+                [p["price"] for p in reference_history(Path(folder, "sub"), "a", today=today)],
+                [42])

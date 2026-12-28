@@ -2,6 +2,7 @@
 # 联盟接口共用的网络请求：超时自动重试 + 中文错误提示。
 # 淘宝 / 京东适配器都走这里，避免一次 SSL 握手超时就整个查询失败。
 
+import http.client
 import json
 import socket
 import ssl
@@ -12,6 +13,8 @@ import urllib.request
 
 def describe_network_error(exc):
     """把底层网络异常翻译成用户看得懂的一句话。"""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP {exc.code} {exc.reason}".strip()
     reason = getattr(exc, "reason", exc)
     if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(reason):
         return "连接超时（多为网络或代理问题，不是密钥问题）"
@@ -19,6 +22,8 @@ def describe_network_error(exc):
         return "SSL 握手失败（多为网络或代理问题，不是密钥问题）"
     if isinstance(reason, socket.gaierror):
         return "域名解析失败，请检查网络"
+    if isinstance(exc, http.client.HTTPException):
+        return f"连接中断或响应不完整（{type(exc).__name__}）"
     return str(reason)
 
 
@@ -35,7 +40,14 @@ def fetch_json(req, *, service, timeout=15, retries=2, sleep=time.sleep):
             last = exc
         except ValueError as exc:
             raise RuntimeError(f"{service}返回的不是有效 JSON") from exc
-        except (urllib.error.URLError, TimeoutError, socket.timeout, ssl.SSLError, ConnectionError) as exc:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            socket.timeout,
+            ssl.SSLError,
+            ConnectionError,
+            http.client.HTTPException,
+        ) as exc:
             last = exc
         if attempt < retries:
             sleep(0.6 * 2 ** attempt)

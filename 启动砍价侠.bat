@@ -12,6 +12,10 @@ if not errorlevel 1 (
   python web.py
   goto done
 )
-"%USERPROFILE%\.workbuddy\binaries\python\versions\3.13.12\python.exe" web.py
+if exist "%USERPROFILE%\.workbuddy\binaries\python\versions\3.13.12\python.exe" (
+  "%USERPROFILE%\.workbuddy\binaries\python\versions\3.13.12\python.exe" web.py
+  goto done
+)
+echo 未检测到可用的 Python 环境，请先安装 Python 3.10 或更高版本后再试。
 :done
 pause

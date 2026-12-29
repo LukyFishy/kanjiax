@@ -23,19 +23,26 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit, urlparse
+from urllib.parse import parse_qs, quote_plus, urlsplit, urlparse
 
 from adapter import TbkAdapter, TbkNoResults
 from collect_prices import collect as collect_watchlist_prices, load_watchlist
 from engine import (analyze_search_results, apply_reference_history, jd_elite_decision,
                     taobao_price_decision)
 from jd_adapter import JdAdapter
-from price_history import reference_history, write_json_atomic
+from price_history import (
+    get_archive_item,
+    history_summary_for_item,
+    reference_history,
+    summarize_archive_deals,
+    write_json_atomic,
+)
 
 DEFAULT_PORT = 8765
 MAX_BODY_BYTES = 1024 * 1024
 BASE_DIR = Path(__file__).resolve().parent
 WATCHLIST_PATH = BASE_DIR / "watchlist.json"
+AUTO_WATCHLIST_PATH = BASE_DIR / "watchlist_auto.json"
 PRICE_DB_PATH = BASE_DIR / "price_history.sqlite3"
 HISTORY_DIR = BASE_DIR / "history"
 WATCHLIST_LOCK = threading.Lock()
@@ -105,6 +112,16 @@ def api_tbk(query):
         return {"ok": False, "error": "淘宝联盟未返回匹配商品"}
     result = analyze_search_results(keyword, products, filter_relevance=True)
     result["skipped"] = getattr(products, "skipped", 0)
+    for row in result["ranked"]:
+        prod = row.get("product") or {}
+        summary = history_summary_for_item(
+            HISTORY_DIR,
+            row.get("id") or prod.get("id"),
+            row.get("coupon_price"),
+            response_id=prod.get("response_id"),
+        )
+        if summary:
+            row["history_summary"] = summary
     return {"ok": True, "data": result}
 
 
@@ -165,6 +182,108 @@ def api_jd(query):
     result["decision"] = jd_decision["decision"]
     result["evidence"] = jd_decision["evidence"]
     return {"ok": True, "data": result}
+
+
+def api_deals(query=None):
+    """基于每日归档的真实历史价：返回降价榜/低位榜/高位预警，或按 item_id 返回单品走势。"""
+    query = query or {}
+    item_id = (query.get("item_id", [""])[0]).strip()
+    if item_id:
+        record = get_archive_item(
+            HISTORY_DIR,
+            item_id,
+            watchlist_path=WATCHLIST_PATH,
+            auto_watchlist_path=AUTO_WATCHLIST_PATH,
+        )
+        if record is None:
+            return {"ok": False, "error": "归档中未找到该商品的历史报价记录"}
+        return {"ok": True, "data": record}
+
+    tab = (query.get("tab", ["all"])[0]).strip() or "all"
+    category = (query.get("category", [""])[0]).strip()
+    q = (query.get("q", [""])[0]).strip()
+    try:
+        limit = int((query.get("limit", ["30"])[0]) or "30")
+    except ValueError:
+        limit = 30
+    data = summarize_archive_deals(
+        HISTORY_DIR,
+        tab=tab,
+        category=category,
+        query=q,
+        limit=limit,
+        watchlist_path=WATCHLIST_PATH,
+        auto_watchlist_path=AUTO_WATCHLIST_PATH,
+    )
+    return {"ok": True, "data": data}
+
+
+ALLOWED_SHOP_DOMAINS = ("taobao.com", "tmall.com", "tmall.hk", "jd.com", "3.cn")
+
+
+def _is_allowed_shop_url(url):
+    """只允许跳转到可信电商域名，防止开放重定向漏洞。"""
+    if not url:
+        return False
+    raw = "https:" + url if str(url).startswith("//") else str(url).strip()
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in {"http", "https"} or not host:
+        return False
+    return any(host == d or host.endswith("." + d) for d in ALLOWED_SHOP_DOMAINS)
+
+
+def resolve_shopping_url(query, *, allow_api=True):
+    """把商品 ID / 标题 / 平台解析为真实购物网站链接（优先直达商品页，无凭证时回退官方搜索页）。"""
+    query = query or {}
+    item_id = (query.get("item_id", [""])[0]).strip()
+    title = (query.get("title", [""])[0]).strip()
+    platform = (query.get("platform", ["淘宝"])[0]).strip() or "淘宝"
+    is_jd = platform == "京东"
+
+    if item_id:
+        if is_jd and re.fullmatch(r"\d+", item_id):
+            return f"https://item.jd.com/{item_id}.html"
+        if not is_jd and re.fullmatch(r"\d{6,}", item_id):
+            return f"https://item.taobao.com/item.htm?id={item_id}"
+        if not is_jd and allow_api:
+            cache_key = ("go_url", item_id)
+            cached = CACHE.get(cache_key)
+            if cached and _is_allowed_shop_url(cached):
+                return cached
+            adapter = TbkAdapter.load()
+            if adapter.configured():
+                try:
+                    products = adapter.item_info(item_id)
+                except Exception:
+                    products = []
+                if products:
+                    target = products[0].get("url") or ""
+                    if _is_allowed_shop_url(target):
+                        full = "https:" + target if target.startswith("//") else target
+                        CACHE.set(cache_key, full)
+                        return full
+                    if not title:
+                        title = str(products[0].get("name") or "").strip()
+        if not title:
+            record = get_archive_item(
+                HISTORY_DIR,
+                item_id,
+                watchlist_path=WATCHLIST_PATH,
+                auto_watchlist_path=AUTO_WATCHLIST_PATH,
+            )
+            if record:
+                title = record.get("name") or ""
+
+    if title:
+        q = quote_plus(title[:60])
+        if is_jd:
+            return f"https://search.jd.com/Search?keyword={q}"
+        return f"https://s.taobao.com/search?q={q}"
+    return "https://www.jd.com/" if is_jd else "https://www.taobao.com/"
 
 
 def api_watchlist(query=None):
@@ -328,6 +447,7 @@ GET_ROUTES = {
     "/api/tbk": api_tbk,
     "/api/item": api_item,
     "/api/jd": api_jd,
+    "/api/deals": api_deals,
     "/api/watchlist": api_watchlist,
 }
 
@@ -351,6 +471,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path in ("/live", "/web.html"):
             self._serve_html("web.html")
+            return
+        if path == "/go":
+            ip = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
+            target = resolve_shopping_url(query, allow_api=LIMITER.allow(ip))
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
         handler = GET_ROUTES.get(path)
         if handler is None:

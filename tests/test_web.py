@@ -171,13 +171,13 @@ class WebApiTests(unittest.TestCase):
         api_dir = root_dir / "api"
         self.assertTrue((root_dir / "vercel.json").is_file())
         # 验证从项目根目录（Vercel 运行时方式）可直接导入
-        for name in ("status", "tbk", "item", "jd"):
+        for name in ("status", "tbk", "item", "jd", "deals", "go"):
             mod = importlib.import_module(f"api.{name}")
             self.assertTrue(callable(mod.handler))
         # 验证从 api/ 目录也可直接导入
         sys.path.insert(0, str(api_dir))
         try:
-            for name in ("status", "tbk", "item", "jd"):
+            for name in ("status", "tbk", "item", "jd", "deals", "go"):
                 spec = importlib.util.spec_from_file_location(f"api_{name}", api_dir / f"{name}.py")
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)

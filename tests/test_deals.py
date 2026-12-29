@@ -267,6 +267,10 @@ const svg = t.renderLivePriceChart([
 ], 100);
 assert.ok(svg.includes("<svg"));
 assert.ok(svg.includes("低位 ¥100"));
+const fractionalHistory = [
+  {date:"2026-12-26",price:1.51}, {date:"2026-12-27",price:5.7}, {date:"2026-12-28",price:1.61}
+];
+assert.ok(t.renderLivePriceChart(fractionalHistory, null).includes("中段 ¥1.61"));
 
 // 2. 推荐页与商品名片直跳购物页（含 XSS 转义）
 t.apiStatus.checked = true;
@@ -283,6 +287,9 @@ t.state.dealsItems = [{
 t.state.dealsMatched = 1;
 const homeHtml = t.renderHome();
 assert.ok(homeHtml.includes("点击名片直达购物页"));
+assert.ok(homeHtml.includes('data-save="0"'));
+assert.ok(homeHtml.includes("配图为品类示意"));
+assert.ok(homeHtml.includes("assets/hero.webp"));
 assert.ok(homeHtml.includes('href="/go?'));
 assert.ok(homeHtml.includes('target="_blank"'));
 assert.ok(homeHtml.includes('data-deal-idx="0"'));

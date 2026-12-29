@@ -2,18 +2,22 @@
 
 **买之前问一句，帮你省钱避坑。**
 
-![砍价侠购物决策工作台首页，含商品搜索、平台切换与快捷示例](docs/images/kanjiax-home.png)
+![砍价侠好价首页，含搜索、降价榜、九类商品与价格走势](docs/images/kanjiax-home.png)
 
-**体验界面** · [下载项目 ZIP](https://github.com/jiaojiaosr4/kanjiax/archive/refs/heads/main.zip)，解压后双击 `index.html`。点「降噪耳机」可比较三款商品的买、等、换建议，再点商品查看价格曲线和评论证据。此入口使用示例数据。
+**在电脑上打开** · 下载并解压[本版项目](https://github.com/LukyFishy/kanjiax/archive/refs/heads/feat/storefront-ui.zip)，安装 Python 3.10 或更高版本后，在 Windows 上双击 `启动砍价侠.bat`。在其他系统可进入项目目录运行 `python web.py`。浏览器将打开好价首页。
 
-**查询实时商品** · 运行 `python web.py` 或双击 `启动砍价侠.bat`，在工作台导航中选择「联盟实时查询」。
+- 在「价格库」搜索商品，查看最近 30 天采集过的报价。点商品卡片前往购物平台，点「看走势」对比历史高低价。降幅按近 30 天内已记录的最高价计算。
+- 历史归档没有店铺照片。配图仅作[品类示意](docs/storefront-art.md)，规格和优惠以结算页为准。
+- 爱心将当前报价和走势保存在此浏览器的「我的收藏」中。清除网站数据会移除收藏。需要持续跟踪商品时，请使用「采集清单」。
+- 在「实时查询」里可以搜索淘宝、查询单品或浏览京东频道。真实联盟查询需要对应平台的凭证。
+- 双击 `index.html` 可以离线体验虚构的示例商品。请保留旁边的 `assets` 目录。
 
 一个面向消费者的 AI 购物决策引擎。输入商品关键词或链接，输出一句话决策——**买 / 等 / 换**，且每条结论附带可验证的证据链。
 
 真实数据走**淘宝联盟 / 京东联盟官方 API**，不采用爬虫。仅依赖 Python 标准库，无第三方包。
 
 ```bash
-git clone https://github.com/jiaojiaosr4/kanjiax.git
+git clone -b feat/storefront-ui https://github.com/LukyFishy/kanjiax.git
 cd kanjiax
 python main.py
 ```
@@ -45,7 +49,7 @@ python main.py
 
 ## 网页应用（双击即用）
 
-不想敲命令？双击根目录的 `启动砍价侠.bat`，会自动启动本地服务并打开浏览器，打开购物决策工作台。点击「联盟实时查询」进入原有数据查询界面（本地路径 `/live`），支持：
+不想敲命令？双击根目录的 `启动砍价侠.bat`，会自动打开好价首页。点击「实时查询」或「采集清单」进入对应功能，支持：
 
 - **淘宝搜索**：输入关键词，实时调淘宝联盟 API，出划算度排序 + 最划算推荐
 - **淘宝单品**：输入商品 ID 或链接，实时查详情，出 买 / 等 / 换
@@ -68,7 +72,7 @@ python main.py
 
 ## 公网部署（Vercel，真实 API 线上版）
 
-项目根目录已包含 `vercel.json` 与 `api/` 下的无依赖 Python Serverless 接口（`/api/status`、`/api/tbk`、`/api/item`、`/api/jd`）。部署后，首页工作台 `index.html` 会自动探测并接入真实淘宝 / 京东联盟数据，密钥全部保存在 Vercel 环境变量中，不会暴露到浏览器。
+项目根目录已包含 `vercel.json` 与 `api/` 下的无依赖 Python Serverless 接口（`/api/status`、`/api/tbk`、`/api/item`、`/api/jd`）。部署后，好价首页 `index.html` 会自动探测并接入真实淘宝 / 京东联盟数据，密钥全部保存在 Vercel 环境变量中，不会暴露到浏览器。
 
 1. 打开 [Vercel](https://vercel.com) → **Add New → Project** → 导入 `jiaojiaosr4/kanjiax`
 2. 在 **Settings → Environment Variables** 中添加凭证（按需填写）：
@@ -178,7 +182,8 @@ kanjiax/
 ├── main.py                # 入口：四种运行模式 + 报告渲染
 ├── config.example.json    # 联盟 API 配置模板（淘宝 + 京东）
 ├── demo_products.md       # 课堂演示用真实商品链接清单
-├── index.html             # 购物决策工作台（交互示例）
+├── index.html             # 好价首页、搜索、收藏与走势详情
+├── assets/                # 页面样式、品牌和品类示意图
 ├── classroom.html         # 课堂演示页（单文件静态快照，双击即开）
 ├── build_snapshot_decisions.py # 从 Python 规则生成课堂快照的价格建议
 ├── price_history.py       # 淘宝单品到手价的 SQLite 记录

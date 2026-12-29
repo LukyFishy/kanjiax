@@ -13,6 +13,7 @@
 # 只依赖 Python 标准库，复用 adapter.py / jd_adapter.py / engine.py / collect_prices.py，
 # 凭证从 config.json 读取（密钥只在后端，绝不暴露到页面）。
 
+import argparse
 import json
 import os
 import re
@@ -47,9 +48,10 @@ def taobao_item_id(text):
     if not parsed.scheme and not parsed.netloc and raw:
         return raw
     if parsed.scheme in {"http", "https"} and parsed.hostname in {
-        "uland.taobao.com", "item.taobao.com", "detail.tmall.com", "detail.tmall.hk",
+        "uland.taobao.com", "item.taobao.com", "h5.m.taobao.com",
+        "detail.tmall.com", "detail.tmall.hk", "detail.m.tmall.com", "detail.m.tmall.hk",
     }:
-        item_id = parse_qs(parsed.query).get("id", [""])[0]
+        item_id = parse_qs(parsed.query).get("id", [""])[0].strip()
         if item_id:
             return item_id
     raise ValueError("请输入淘宝商品 ID 或带 id 参数的淘宝、天猫商品链接")
@@ -273,10 +275,15 @@ class TTLCache:
         return None
 
     def set(self, key, value):
+        now = time.time()
         with self._lock:
-            if len(self._data) >= self.max_items:
-                self._data.pop(next(iter(self._data)))
-            self._data[key] = (time.time() + self.ttl, value)
+            if key not in self._data and len(self._data) >= self.max_items:
+                expired = [k for k, (exp, _) in self._data.items() if exp <= now]
+                for k in expired:
+                    del self._data[k]
+                if len(self._data) >= self.max_items:
+                    self._data.pop(next(iter(self._data)))
+            self._data[key] = (now + self.ttl, value)
 
 
 class RateLimiter:
@@ -289,6 +296,13 @@ class RateLimiter:
     def allow(self, ip):
         now = time.time()
         with self._lock:
+            if len(self._hits) > 1024:
+                stale = [
+                    addr for addr, times in self._hits.items()
+                    if not times or now - times[-1] >= self.window
+                ]
+                for addr in stale:
+                    del self._hits[addr]
             hits = [t for t in self._hits.get(ip, []) if now - t < self.window]
             if len(hits) >= self.limit:
                 self._hits[ip] = hits
@@ -375,6 +389,9 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._json({"ok": False, "error": "无效的请求长度"}, status=400)
             return
+        if length < 0:
+            self._json({"ok": False, "error": "无效的请求长度"}, status=400)
+            return
         if length > MAX_BODY_BYTES:
             self._json({"ok": False, "error": "请求内容过大"}, status=413)
             return
@@ -395,6 +412,8 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -406,6 +425,8 @@ class Handler(BaseHTTPRequestHandler):
         body = page.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -416,17 +437,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def parse_server_args(argv=None):
-    args = list(sys.argv[1:] if argv is None else argv)
-    host = os.environ.get("HOST", "127.0.0.1")
-    port = int(os.environ.get("PORT", str(DEFAULT_PORT)))
-    open_browser = True
-    if "--host" in args:
-        host = args[args.index("--host") + 1]
-    if "--port" in args:
-        port = int(args[args.index("--port") + 1])
-    if "--no-browser" in args:
-        open_browser = False
-    return host, port, open_browser
+    parser = argparse.ArgumentParser(description="砍价侠 KanjiaX 本地网页服务")
+    parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"),
+                        help="监听地址（默认读取 HOST 环境变量或 127.0.0.1）")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", str(DEFAULT_PORT))),
+                        help=f"监听端口（默认读取 PORT 环境变量或 {DEFAULT_PORT}）")
+    parser.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
+    ns = parser.parse_args(argv)
+    if not (1 <= ns.port <= 65535):
+        parser.error("--port 必须在 1 到 65535 之间")
+    return ns.host, ns.port, not ns.no_browser
 
 
 def main(argv=None):

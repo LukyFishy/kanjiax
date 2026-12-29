@@ -37,11 +37,11 @@ class JdAdapter:
     """京东联盟 API 适配器（京粉精选真实商品）。"""
 
     def __init__(self, app_key, app_secret, union_id="", site_id="", position_id=""):
-        self.app_key = app_key
-        self.app_secret = app_secret
-        self.union_id = str(union_id) if union_id else ""
-        self.site_id = str(site_id) if site_id else ""
-        self.position_id = str(position_id) if position_id else ""
+        self.app_key = str(app_key).strip() if app_key is not None else ""
+        self.app_secret = str(app_secret).strip() if app_secret is not None else ""
+        self.union_id = str(union_id).strip() if union_id is not None else ""
+        self.site_id = str(site_id).strip() if site_id is not None else ""
+        self.position_id = str(position_id).strip() if position_id is not None else ""
 
     @classmethod
     def from_config(cls):
@@ -162,6 +162,10 @@ class JdAdapter:
         img_info = mapping(it.get("imageInfo"))
         img_urls = (text_value(mapping(img).get("url")) for img in records(img_info.get("imageList")))
         pict = next(filter(None, img_urls), text_value(img_info.get("whiteImage")))
+        if pict.startswith("//"):
+            pict = "https:" + pict
+        elif pict.startswith("http://"):
+            pict = "https://" + pict[len("http://"):]
 
         # 推广落地页
         mat = text_value(it.get("materialUrl"))
@@ -181,7 +185,7 @@ class JdAdapter:
             "commission_rate": comm,
             "volume": read_number(it.get("inOrderCount30Days")),
             "url": url,
-            "pict_url": pict.replace("http://", "https://"),
+            "pict_url": pict,
             "promotions": promotions,
             # ==== 证据链用的真实扩展字段（全部来自接口，无编造）====
             "coupon_discount": coupon_discount,

@@ -363,7 +363,7 @@ def main(argv=None):
 
     if args.dry_run:
         print_dry_run(watchlist, args.watchlist)
-        if any(bool(row["specification"]) != bool(row["eligibility"]) for row in watchlist):
+        if any(bool(row["specification"]) != bool(row["eligibility"]) for row in watchlist + auto_watchlist):
             print("规格与优惠条件必须同时填写或同时留空", file=sys.stderr)
             return 1
         if auto_watchlist:

@@ -84,13 +84,19 @@ def apply_reference_history(decision, history, current_price):
     return result
 
 
+def _effective_price(entry):
+    return entry["coupon_price"] if entry.get("coupon_price") is not None else entry["price"]
+
+
 def compare_prices(prices):
     """比价：跨平台价格对比，返回最便宜平台与价差。"""
+    if not prices:
+        raise ValueError("缺少比价数据")
     # 用券后价作为真实到手价
-    sorted_prices = sorted(prices, key=lambda p: p.get("coupon_price", p["price"]))
+    sorted_prices = sorted(prices, key=_effective_price)
     cheapest = sorted_prices[0]
     most_expensive = sorted_prices[-1]
-    gap = most_expensive.get("coupon_price", most_expensive["price"]) - cheapest.get("coupon_price", cheapest["price"])
+    gap = _effective_price(most_expensive) - _effective_price(cheapest)
     return {
         "sorted": sorted_prices,
         "cheapest": cheapest,
@@ -101,6 +107,8 @@ def compare_prices(prices):
 
 def analyze_price_history(history, current_price):
     """历史价格分析：判断当前价处于高位 / 低位 / 均值区间。"""
+    if not history:
+        raise ValueError("缺少历史价格数据")
     prices = [h["price"] for h in history]
     low = min(prices)
     high = max(prices)
@@ -236,15 +244,17 @@ def make_decision(product, comparison, price_history, review_analysis):
     # 优先级三：当前价处于低位且评论正常 → 买
     elif price_history["position"] == "低位" and review_analysis["suspicious_ratio"] < 0.25:
         action = "买"
-        headline = f"{name}：当前 ¥{price_history['current']} 接近历史最低 ¥{price_history['min']}，{cheapest['platform']} 券后 ¥{cheapest.get('coupon_price', cheapest['price'])} 可入手"
+        cheapest_price = _effective_price(cheapest)
+        headline = f"{name}：当前 ¥{price_history['current']} 接近历史最低 ¥{price_history['min']}，{cheapest['platform']} 券后 ¥{cheapest_price} 可入手"
         evidence.append(f"历史价格：近30天最低 ¥{price_history['min']}，当前价距最低仅 {price_history['distance_to_low_pct']}%")
-        evidence.append(f"比价：{cheapest['platform']} 最便宜，券后 ¥{cheapest.get('coupon_price', cheapest['price'])}，比最贵平台省 ¥{gap}")
+        evidence.append(f"比价：{cheapest['platform']} 最便宜，券后 ¥{cheapest_price}，比最贵平台省 ¥{gap}")
         evidence.append("评论：当前样本未触发换款规则")
 
     # 默认：买（拼多多便宜且评论可接受）
     else:
         action = "买"
-        headline = f"{name}：{cheapest['platform']} 券后 ¥{cheapest.get('coupon_price', cheapest['price'])} 最便宜，比最贵平台省 ¥{gap}，可入手"
+        cheapest_price = _effective_price(cheapest)
+        headline = f"{name}：{cheapest['platform']} 券后 ¥{cheapest_price} 最便宜，比最贵平台省 ¥{gap}，可入手"
         evidence.append(f"比价：{cheapest['platform']} 最便宜，价差 ¥{gap}")
         evidence.append(f"历史价格：当前 ¥{price_history['current']}，最低 ¥{price_history['min']}")
         evidence.append("评论：未触发换货预警")
@@ -261,7 +271,7 @@ def analyze_product(product):
     prices = product["prices"]
     history = product["history"]
     # 当前价取最便宜平台的券后价（用户视角的实际到手价）
-    current_price = min(p.get("coupon_price", p["price"]) for p in prices)
+    current_price = min(_effective_price(p) for p in prices)
 
     comparison = compare_prices(prices)
     price_history = analyze_price_history(history, current_price)
@@ -370,7 +380,7 @@ def analyze_search_results(keyword, products, *, filter_relevance=False):
         ranked.append({
             "product": p,
             "id": p.get("id"),
-            "name": p.get("name", "")[:60],
+            "name": (p.get("name") or "")[:60],
             "platform": p.get("platform", "淘宝"),
             "price": price,
             "coupon_price": coupon,

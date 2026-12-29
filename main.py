@@ -122,7 +122,7 @@ def render_product_card(result):
 
     price_rows = ""
     for pr in comparison["sorted"]:
-        cp = pr.get("coupon_price", pr["price"])
+        cp = pr["coupon_price"] if pr.get("coupon_price") is not None else pr["price"]
         is_cheap = pr is comparison["cheapest"]
         tag = '<span style="color:#0F6E56;font-weight:600">最便宜</span>' if is_cheap else ""
         price_rows += (
@@ -303,7 +303,7 @@ def run_sample_mode():
     results = [analyze_product(p) for p in SAMPLE_PRODUCTS]
     body = "".join(render_product_card(r) for r in results)
     actions = " · ".join(f'{r["product"]["name"]}：{r["decision"]["action"]}' for r in results)
-    body = f'<div style="text-align:center;font-size:13px;color:{C_MUTED};margin-bottom:20px">{actions}</div>' + body
+    body = f'<div style="text-align:center;font-size:13px;color:{C_MUTED};margin-bottom:20px">{html.escape(actions)}</div>' + body
     write_report(body, "砍价侠 · 决策报告（示例）", "内置模拟数据，供离线演示")
     print("=" * 50)
     print("示例数据模式 · 报告已生成 -> report.html")
@@ -347,9 +347,10 @@ def taobao_item_id(text):
     if not parsed.scheme and not parsed.netloc and raw:
         return raw
     if parsed.scheme in {"http", "https"} and parsed.hostname in {
-        "uland.taobao.com", "item.taobao.com", "detail.tmall.com", "detail.tmall.hk",
+        "uland.taobao.com", "item.taobao.com", "h5.m.taobao.com",
+        "detail.tmall.com", "detail.tmall.hk", "detail.m.tmall.com", "detail.m.tmall.hk",
     }:
-        item_id = parse_qs(parsed.query).get("id", [""])[0]
+        item_id = parse_qs(parsed.query).get("id", [""])[0].strip()
         if item_id:
             return item_id
     raise ValueError("请输入淘宝商品 ID 或带 id 参数的淘宝、天猫商品链接")
@@ -413,7 +414,7 @@ def run_item_mode(query, track_price=False, *, specification="", eligibility="")
         <div style="background:{color};color:#fff;padding:10px 22px;border-radius:10px;font-size:22px;font-weight:600">{action}</div>
       </div>
       <div style="background:{C_LIGHT};border-left:4px solid {color};padding:12px 16px;border-radius:8px;margin-bottom:16px;font-size:14px;color:{C_TEXT};line-height:1.6">
-        {reason}
+        {html.escape(reason)}
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
         <div>

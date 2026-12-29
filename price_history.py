@@ -2,15 +2,111 @@
 
 import json
 import sqlite3
+import threading
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from engine import read_price
+from engine import (
+    analyze_price_history,
+    apply_reference_history,
+    discount_percentage,
+    read_price,
+    taobao_price_decision,
+)
 
 
 CHINA_TIME = timezone(timedelta(hours=8))
+_ARCHIVE_CACHE_LOCK = threading.Lock()
+_ARCHIVE_INDEX_CACHE = {}
+_ARCHIVE_INDEX_MAX = 8
+
+RECOMMEND_CATEGORIES = (
+    "穿搭", "美食", "数码", "居家", "美妆", "户外", "运动", "新品", "母婴",
+)
+
+_KEYWORD_TO_CATEGORY = {
+    # 穿搭
+    "羽绒服": "穿搭", "卫衣": "穿搭", "牛仔裤": "穿搭", "T恤": "穿搭",
+    "衬衫": "穿搭", "连衣裙": "穿搭", "袜子": "穿搭", "双肩包": "穿搭", "书包": "穿搭",
+    # 美食
+    "零食": "美食", "咖啡": "美食", "茶叶": "美食", "坚果": "美食",
+    "牛奶": "美食", "方便面": "美食", "巧克力": "美食", "饮料": "美食",
+    # 数码
+    "手机": "数码", "华为手机": "数码", "苹果手机": "数码", "小米手机": "数码",
+    "荣耀手机": "数码", "OPPO手机": "数码", "vivo手机": "数码", "平板电脑": "数码",
+    "智能手表": "数码", "智能手环": "数码", "蓝牙耳机": "数码", "耳机": "数码",
+    "蓝牙音箱": "数码", "充电宝": "数码", "数据线": "数码", "键盘": "数码",
+    "鼠标": "数码", "显示器": "数码", "固态硬盘": "数码", "路由器": "数码",
+    "游戏本": "数码", "轻薄本": "数码", "打印机": "数码", "投影仪": "数码",
+    # 居家
+    "智能电视": "居家", "空调": "居家", "冰箱": "居家", "洗衣机": "居家",
+    "燃气灶": "居家", "油烟机": "居家", "净水器": "居家", "取暖器": "居家",
+    "电风扇": "居家", "加湿器": "居家", "电饭煲": "居家", "空气炸锅": "居家",
+    "微波炉": "居家", "破壁机": "居家", "吸尘器": "居家", "扫地机器人": "居家",
+    "电热水壶": "居家", "电动牙刷": "居家", "剃须刀": "居家", "吹风机": "居家",
+    "牙膏": "居家", "洗衣液": "居家", "洗洁精": "居家", "纸巾": "居家",
+    "湿巾": "居家", "拖把": "居家", "垃圾袋": "居家", "收纳箱": "居家",
+    "四件套": "居家", "台灯": "居家", "插座": "居家", "保温杯": "居家",
+    "猫粮": "居家", "狗粮": "居家", "猫砂": "居家", "宠物零食": "居家",
+    # 美妆
+    "洗发水": "美妆", "沐浴露": "美妆", "洗面奶": "美妆", "面膜": "美妆",
+    "面霜": "美妆", "精华液": "美妆", "口红": "美妆", "防晒霜": "美妆",
+    "香水": "美妆", "护手霜": "美妆",
+    # 户外
+    "背包": "户外", "雨伞": "户外", "行李箱": "户外",
+    # 运动
+    "运动鞋": "运动", "跑鞋": "运动", "篮球": "运动", "瑜伽垫": "运动",
+    # 母婴
+    "纸尿裤": "母婴", "婴儿奶粉": "母婴", "奶瓶": "母婴", "婴儿推车": "母婴",
+    "儿童安全座椅": "母婴", "绘本": "母婴", "积木玩具": "母婴",
+}
+
+_PRIMARY_TITLE_RULES = (
+    ("母婴", ("儿童", "宝宝", "婴儿", "母婴", "幼儿园", "小学生", "幼童", "孕妇",
+             "纸尿裤", "奶粉", "奶瓶", "舒客宝贝", "薇诺娜宝贝", "babycare")),
+    ("数码", ("耳机", "手机", "平板", "电脑", "键盘", "鼠标", "手表", "手环",
+             "音箱", "路由器", "充电宝", "数据线", "显示器", "投影仪", "打印机", "固态硬盘")),
+    ("运动", ("跑步", "运动鞋", "跑鞋", "健身", "篮球", "瑜伽", "马拉松", "训练")),
+    ("户外", ("户外", "露营", "野营", "登山", "徒步", "骑行", "雨伞", "冲锋衣", "帐篷", "背包", "行李箱")),
+    ("穿搭", ("羽绒服", "卫衣", "牛仔裤", "外套", "连衣裙", "衬衫", "T恤", "裤子", "袜子")),
+    ("美妆", ("面膜", "面霜", "口红", "防晒", "精华", "香水", "护手霜", "洗面奶", "洗发水", "沐浴露")),
+    ("美食", ("零食", "咖啡", "茶叶", "坚果", "牛奶", "方便面", "巧克力", "饮料")),
+)
+
+_OVERLAY_TITLE_RULES = (
+    ("新品", ("新款", "新品", "首发", "2026", "升级款", "新一代")),
+    ("母婴", ("儿童", "宝宝", "婴儿", "母婴", "幼儿园", "小学生", "幼童", "孕妇",
+             "纸尿裤", "奶粉", "奶瓶", "推车", "安全座椅", "舒客宝贝", "薇诺娜宝贝", "babycare")),
+    ("户外", ("户外", "露营", "登山", "徒步", "骑行", "旅行", "雨伞",
+             "冲锋衣", "帐篷", "登山包", "背包", "行李箱", "防晒伞", "防晒衣")),
+    ("运动", ("运动", "跑步", "跑鞋", "健身", "马拉松", "训练", "骑行", "游泳", "瑜伽", "篮球", "减震")),
+)
+
+
+def classify_recommend_categories(title, source_keyword=""):
+    """把商品归类到推荐页 9 大分类（穿搭/美食/数码/居家/美妆/户外/运动/新品/母婴）。
+
+    返回 (主分类, 命中的全部标签列表)；所有分类均严格属于 RECOMMEND_CATEGORIES。
+    """
+    kw = str(source_keyword or "").strip()
+    text = str(title or "")
+    primary = _KEYWORD_TO_CATEGORY.get(kw, "")
+    if not primary:
+        for cat, words in _PRIMARY_TITLE_RULES:
+            if any(w in text for w in words):
+                primary = cat
+                break
+    if not primary:
+        primary = "居家"
+
+    matched = {primary}
+    for cat, words in _OVERLAY_TITLE_RULES:
+        if any(w in text for w in words):
+            matched.add(cat)
+    ordered = [cat for cat in RECOMMEND_CATEGORIES if cat in matched]
+    return primary, ordered
 
 
 def _to_china_time(dt):
@@ -187,19 +283,22 @@ def restore_recent(directory, database):
                     _upsert(connection, observation)
 
 
-def reference_history(directory, item_id, *, response_id=None, today=None):
-    """从归档读取同一商品近 30 天的每日报价。未核对规格和优惠资格，只作参考。
+def _safe_stat(path):
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
-    商品动态 ID 每次可能不同，归档同时保存清单 item_id 与接口返回的
-    response_id。查询时任一 ID（清单 ID、搜索返回 ID 或历史 response_id）
-    命中归档行的 item_id 或 response_id 即视为同一商品，命中率最大化。
-    """
-    today = today or datetime.now(CHINA_TIME).date()
+
+def _build_archive_index(directory, today):
+    """单次扫描近 30 天归档，建立按别名与规范 item_id 的每日报价索引。"""
     start = today - timedelta(days=29)
-    aliases = {x for x in (item_id, response_id) if x}
-    if not aliases:
-        return []
-    latest = {}
+    alias_days = {}
+    items_days = {}
+    items_meta = {}
+    latest_date = ""
+
     for path in Path(directory).glob("*.json"):
         prefix = archive_date_prefix(path.name)
         if prefix is not None and prefix < start:
@@ -220,10 +319,292 @@ def reference_history(directory, item_id, *, response_id=None, today=None):
             except (ValueError, KeyError, TypeError):
                 continue
             day = observed.date()
+            if not price or not (start <= day <= today):
+                continue
+            day_str = day.isoformat()
+            if day_str > latest_date:
+                latest_date = day_str
+            if row_item_id:
+                item_bucket = items_days.setdefault(row_item_id, {})
+                prev_item = item_bucket.get(day)
+                if prev_item is None or observed > prev_item[0]:
+                    item_bucket[day] = (observed, price)
+                prev_meta = items_meta.get(row_item_id)
+                if prev_meta is None or observed > prev_meta[0]:
+                    items_meta[row_item_id] = (observed, row)
             row_response_id = row.get("response_id")
-            matches = (row_item_id in aliases
-                       or (bool(row_response_id) and row_response_id in aliases))
-            if (matches and price and start <= day <= today
-                    and (day not in latest or observed > latest[day][0])):
+            for alias in (row_item_id, row_response_id):
+                if not alias:
+                    continue
+                bucket = alias_days.setdefault(alias, {})
+                prev = bucket.get(day)
+                if prev is None or observed > prev[0]:
+                    bucket[day] = (observed, price)
+
+    return {
+        "alias_days": alias_days,
+        "items_days": items_days,
+        "items_meta": items_meta,
+        "latest_date": latest_date,
+    }
+
+
+def load_archive_index(directory, *, today=None):
+    """带文件签名校验的线程安全归档内存索引；归档变化时自动重建。"""
+    today = today or datetime.now(CHINA_TIME).date()
+    root = Path(directory)
+    if not root.is_dir():
+        return {"alias_days": {}, "items_days": {}, "items_meta": {}, "latest_date": ""}
+    start = today - timedelta(days=29)
+    sig_parts = []
+    for path in root.glob("*.json"):
+        prefix = archive_date_prefix(path.name)
+        if prefix is not None and prefix < start:
+            continue
+        st = _safe_stat(path)
+        if st is not None:
+            sig_parts.append((path.name, st[0], st[1]))
+    sig_parts.sort()
+    cache_key = (str(root.resolve()), today.isoformat(), tuple(sig_parts))
+    with _ARCHIVE_CACHE_LOCK:
+        cached = _ARCHIVE_INDEX_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+    built = _build_archive_index(root, today)
+    with _ARCHIVE_CACHE_LOCK:
+        if len(_ARCHIVE_INDEX_CACHE) >= _ARCHIVE_INDEX_MAX:
+            _ARCHIVE_INDEX_CACHE.pop(next(iter(_ARCHIVE_INDEX_CACHE)))
+        _ARCHIVE_INDEX_CACHE[cache_key] = built
+    return built
+
+
+def reference_history(directory, item_id, *, response_id=None, today=None):
+    """从归档读取同一商品近 30 天的每日报价。未核对规格和优惠资格，只作参考。
+
+    商品动态 ID 每次可能不同，归档同时保存清单 item_id 与接口返回的
+    response_id。查询时任一 ID（清单 ID、搜索返回 ID 或历史 response_id）
+    命中归档行的 item_id 或 response_id 即视为同一商品，命中率最大化。
+    """
+    aliases = {x for x in (item_id, response_id) if x}
+    if not aliases:
+        return []
+    index = load_archive_index(directory, today=today)
+    alias_days = index["alias_days"]
+    latest = {}
+    for alias in aliases:
+        bucket = alias_days.get(alias)
+        if not bucket:
+            continue
+        for day, (observed, price) in bucket.items():
+            if day not in latest or observed > latest[day][0]:
                 latest[day] = (observed, price)
     return [{"date": day.isoformat(), "price": latest[day][1]} for day in sorted(latest)]
+
+
+def _load_source_keywords(watchlist_path=None, auto_watchlist_path=None):
+    """从自动采集池读取商品对应的采集关键词（缺文件时静默忽略）。"""
+    keywords = {}
+    if auto_watchlist_path:
+        path = Path(auto_watchlist_path)
+        if path.is_file():
+            try:
+                rows = json.loads(path.read_text(encoding="utf-8-sig"))
+                if isinstance(rows, list):
+                    for row in rows:
+                        if isinstance(row, dict) and row.get("item_id"):
+                            kw = str(row.get("source_keyword") or "").strip()
+                            if kw:
+                                keywords[str(row["item_id"]).strip()] = kw
+            except (OSError, ValueError):
+                pass
+    return keywords
+
+
+def _build_archive_record(item_id, day_map, meta, source_keyword=""):
+    """把归档索引里的单件商品整理为前端展示与排序使用的统一结构。"""
+    history = [{"date": day.isoformat(), "price": day_map[day][1]} for day in sorted(day_map)]
+    current_price = history[-1]["price"]
+    days = len(history)
+    listed = read_price(meta.get("listed_price"))
+    discount_pct = discount_percentage(listed, current_price)
+    promotions = [
+        str(p).strip() for p in (meta.get("promotions") or [])
+        if isinstance(p, str) and str(p).strip()
+    ]
+    title = str(meta.get("title") or "").strip() or item_id
+    platform = str(meta.get("platform") or "淘宝").strip() or "淘宝"
+    primary_category, categories = classify_recommend_categories(title, source_keyword)
+    product_stub = {
+        "id": item_id,
+        "response_id": meta.get("response_id") or item_id,
+        "name": title,
+        "platform": platform,
+        "price": listed,
+        "coupon_price": current_price,
+        "price_source": meta.get("price_source") or "",
+        "promotions": promotions,
+    }
+    stats = analyze_price_history(history, current_price)
+    high = stats["max"]
+    drop_from_high_pct = (
+        round(((high - current_price) / high) * 100, 1)
+        if high and current_price < high else 0.0
+    )
+    decision = apply_reference_history(
+        taobao_price_decision(product_stub), history, current_price
+    )
+    return {
+        "item_id": item_id,
+        "response_id": product_stub["response_id"],
+        "name": title,
+        "platform": platform,
+        "category": primary_category,
+        "categories": categories,
+        "listed_price": listed,
+        "current_price": current_price,
+        "discount_pct": discount_pct,
+        "min_price": stats["min"],
+        "max_price": stats["max"],
+        "avg_price": stats["avg"],
+        "days": days,
+        "position": stats["position"] if days >= 3 else "待判断",
+        "distance_to_low_pct": stats["distance_to_low_pct"],
+        "drop_from_high_pct": drop_from_high_pct,
+        "promotions": promotions,
+        "updated_at": str(meta.get("observed_at") or ""),
+        "review_status": str(meta.get("review_status") or "待核对规格和优惠资格"),
+        "decision": decision,
+        "history": history,
+    }
+
+
+def summarize_archive_deals(
+    directory,
+    *,
+    tab="all",
+    category="",
+    query="",
+    limit=30,
+    watchlist_path=None,
+    auto_watchlist_path=None,
+    today=None,
+):
+    """汇总近 30 天归档中的真实价格动态（综合推荐 / 降价 / 近期低位 / 高位预警）。"""
+    index = load_archive_index(directory, today=today)
+    items_days = index["items_days"]
+    items_meta = index["items_meta"]
+    source_keywords = _load_source_keywords(watchlist_path, auto_watchlist_path)
+
+    comparable = []
+    cat_counts = {cat: 0 for cat in RECOMMEND_CATEGORIES}
+    dropped_count = low_count = high_count = 0
+
+    for item_id, day_map in items_days.items():
+        if len(day_map) < 3:
+            continue
+        meta = items_meta.get(item_id, (None, {}))[1]
+        rec = _build_archive_record(item_id, day_map, meta, source_keywords.get(item_id, ""))
+        comparable.append(rec)
+        for cat in rec["categories"]:
+            if cat in cat_counts:
+                cat_counts[cat] += 1
+        if rec["drop_from_high_pct"] > 0:
+            dropped_count += 1
+        if rec["position"] == "低位":
+            low_count += 1
+        elif rec["position"] == "高位":
+            high_count += 1
+
+    tab = (tab or "all").strip().lower()
+    if tab not in {"drop", "low", "high", "all"}:
+        tab = "all"
+
+    if tab == "drop":
+        filtered = [r for r in comparable if r["drop_from_high_pct"] > 0]
+        filtered.sort(key=lambda r: (-r["drop_from_high_pct"], -r["days"], r["current_price"]))
+    elif tab == "low":
+        filtered = [r for r in comparable if r["position"] == "低位"]
+        filtered.sort(key=lambda r: (-r["drop_from_high_pct"], -(r["discount_pct"] or 0), -r["days"]))
+    elif tab == "high":
+        filtered = [r for r in comparable if r["position"] == "高位"]
+        filtered.sort(key=lambda r: (-r["distance_to_low_pct"], -r["days"]))
+    else:
+        filtered = list(comparable)
+        filtered.sort(key=lambda r: (-r["drop_from_high_pct"], -(r["discount_pct"] or 0), -r["days"]))
+
+    cat_filter = (category or "").strip()
+    if cat_filter:
+        filtered = [r for r in filtered if cat_filter in r["categories"]]
+
+    terms = [t for t in (query or "").strip().lower().split() if t]
+    if terms:
+        filtered = [
+            r for r in filtered
+            if all(
+                t in f"{r['name']} {r['item_id']} {' '.join(r['categories'])}".lower()
+                for t in terms
+            )
+        ]
+
+    safe_limit = max(1, min(int(limit or 30), 100))
+    return {
+        "tab": tab,
+        "category": cat_filter,
+        "query": (query or "").strip(),
+        "matched": len(filtered),
+        "items": filtered[:safe_limit],
+        "stats": {
+            "total_tracked": len(items_days),
+            "comparable_count": len(comparable),
+            "dropped_count": dropped_count,
+            "low_count": low_count,
+            "high_count": high_count,
+            "latest_date": index["latest_date"],
+            "categories": [{"name": name, "count": cat_counts[name]} for name in RECOMMEND_CATEGORIES],
+        },
+    }
+
+
+def get_archive_item(
+    directory,
+    item_id,
+    *,
+    watchlist_path=None,
+    auto_watchlist_path=None,
+    today=None,
+):
+    """按商品 ID 读取单件归档商品的完整 30 天走势与决策。"""
+    target = str(item_id or "").strip()
+    if not target:
+        return None
+    index = load_archive_index(directory, today=today)
+    day_map = index["items_days"].get(target)
+    if not day_map:
+        return None
+    meta = index["items_meta"].get(target, (None, {}))[1]
+    source_keywords = _load_source_keywords(watchlist_path, auto_watchlist_path)
+    return _build_archive_record(target, day_map, meta, source_keywords.get(target, ""))
+
+
+def history_summary_for_item(directory, item_id, current_price, *, response_id=None, today=None):
+    """为实时搜索结果快速附加轻量历史价摘要（依赖内存索引，极低开销）。"""
+    history = reference_history(directory, item_id, response_id=response_id, today=today)
+    if not history:
+        return None
+    price = read_price(current_price)
+    if len(history) >= 3 and price is not None:
+        stats = analyze_price_history(history, price)
+        return {
+            "days": len(history),
+            "min": stats["min"],
+            "max": stats["max"],
+            "position": stats["position"],
+            "distance_to_low_pct": stats["distance_to_low_pct"],
+        }
+    return {
+        "days": len(history),
+        "min": min(h["price"] for h in history),
+        "max": max(h["price"] for h in history),
+        "position": "待判断",
+        "distance_to_low_pct": None,
+    }

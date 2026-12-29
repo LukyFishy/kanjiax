@@ -284,6 +284,10 @@
     const rows = result.ranked.slice(0, 15).map((r, i) => {
       const img = fixImg(r.product && r.product.pict_url);
       const imgTag = img ? '<img class="p-img" src="' + esc(img) + '" loading="lazy">' : "";
+      const href = fixImg(r.url || (r.product && r.product.url));
+      const nameHtml = href
+        ? '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:none">' + esc(r.name) + ' ↗</a>'
+        : esc(r.name);
       const good = r.product && r.product.good_rate;
       const commCell = '<td>' + (r.commission_rate != null ? r.commission_rate + "%" : "未知") + "</td>";
       const volCell = '<td>' + num(r.volume) + "</td>";
@@ -292,7 +296,7 @@
         : volCell + commCell;
       return '<tr>' +
         '<td>' + (i + 1) + "</td>" +
-        '<td><div class="p-name">' + imgTag + " " + esc(r.name) + "</div></td>" +
+        '<td><div class="p-name">' + imgTag + " " + nameHtml + "</div></td>" +
         '<td>' + yuan(r.price) + "</td>" +
         '<td class="price">' + yuan(r.coupon_price) + "</td>" +
         '<td class="disc">' + (r.discount_pct != null ? r.discount_pct + "%" : "") + "</td>" +
@@ -327,6 +331,44 @@
     $("#result").innerHTML = html;
   }
 
+  function renderHistoryChart(hist, currentPrice) {
+    const pts = (hist || []).map(h => ({ date: String(h.date || ""), price: Number(h.price) })).filter(p => p.date && Number.isFinite(p.price));
+    if (pts.length < 2) return "";
+    const w = 620, h = 156, l = 48, r = 82, top = 16, bot = 26;
+    const prices = pts.map(p => p.price);
+    const cur = Number.isFinite(Number(currentPrice)) ? Number(currentPrice) : prices[prices.length - 1];
+    const lo = Math.min(...prices), hi = Math.max(...prices);
+    const axisMin = Math.min(lo, cur), axisMax = Math.max(hi, cur);
+    const padVal = (axisMax - axisMin) > 0 ? (axisMax - axisMin) * 0.14 : Math.max(1, axisMin * 0.08);
+    const floor = Math.max(0, axisMin - padVal), ceil = axisMax + padVal, span = (ceil - floor) || 1;
+    const x = i => l + (w - l - r) * (i / (pts.length - 1));
+    const y = v => top + (h - top - bot) * (1 - (v - floor) / span);
+    const coords = pts.map((p, i) => [x(i), y(p.price)]);
+    const line = coords.map(([a, b], i) => (i ? "L" : "M") + a.toFixed(1) + " " + b.toFixed(1)).join(" ");
+    const [ex, ey] = coords[coords.length - 1];
+    const flag = pts.length < 3 ? "记录中" : cur * 100 >= lo * 110 ? "高位" : cur * 100 <= lo * 105 ? "低位" : "中段";
+    const badgeColor = flag === "高位" ? "#D85A30" : "#0F6E56";
+    const tipy = Math.min(h - bot - 20, Math.max(4, ey - 11));
+    const ticks = [floor, floor + span / 2, ceil];
+    const grid = ticks.map(v =>
+      '<line x1="' + l + '" x2="' + (w - r + 4) + '" y1="' + y(v).toFixed(1) + '" y2="' + y(v).toFixed(1) + '" stroke="#E6E5DF" stroke-dasharray="3,3"/>' +
+      '<text x="' + (l - 6) + '" y="' + (y(v) + 4).toFixed(1) + '" font-size="11" fill="#5F5E5A" text-anchor="end">¥' + (Math.round(v * 10) / 10) + "</text>"
+    ).join("");
+    const dateIdxs = pts.length <= 3 ? pts.map((_, i) => i) : [0, Math.floor((pts.length - 1) / 2), pts.length - 1];
+    const dlab = [...new Set(dateIdxs)].map(i =>
+      '<text x="' + x(i).toFixed(1) + '" y="' + (h - 6) + '" font-size="11" fill="#5F5E5A" text-anchor="middle">' + esc(pts[i].date.slice(5)) + "</text>"
+    ).join("");
+    return '<svg viewBox="0 0 ' + w + " " + h + '" style="width:100%;height:auto;display:block;margin:6px 0 10px" role="img" aria-label="近30天历史到手价曲线">' +
+      grid +
+      '<line x1="' + l + '" x2="' + (w - r + 4) + '" y1="' + y(lo).toFixed(1) + '" y2="' + y(lo).toFixed(1) + '" stroke="#0F6E56" stroke-width="1" stroke-dasharray="4,3" opacity="0.5"/>' +
+      '<path d="' + line + '" fill="none" stroke="#0F6E56" stroke-width="2.2" stroke-linejoin="round"/>' +
+      coords.map(([a, b], i) => '<circle cx="' + a.toFixed(1) + '" cy="' + b.toFixed(1) + '" r="3.2" fill="#fff" stroke="#0F6E56" stroke-width="1.6"><title>' + esc(pts[i].date) + " · " + yuan(pts[i].price) + "</title></circle>").join("") +
+      '<circle cx="' + ex.toFixed(1) + '" cy="' + ey.toFixed(1) + '" r="4.8" fill="' + badgeColor + '" stroke="#fff" stroke-width="2"/>' +
+      '<rect x="' + (ex + 6).toFixed(1) + '" y="' + tipy.toFixed(1) + '" width="72" height="20" rx="5" fill="' + badgeColor + '"/>' +
+      '<text x="' + (ex + 42).toFixed(1) + '" y="' + (tipy + 14).toFixed(1) + '" font-size="11" font-weight="600" fill="#fff" text-anchor="middle">' + flag + " ¥" + (Math.round(cur * 10) / 10) + "</text>" +
+      dlab + "</svg>";
+  }
+
   function renderItem(data) {
     const p = data.product;
     const d = data.decision;
@@ -336,10 +378,12 @@
     const hist = data.reference_history || [];
     let historyHtml;
     if (hist.length) {
+      const chartSvg = renderHistoryChart(hist, p.coupon_price);
       historyHtml =
         '<div style="margin-top:16px;border-top:1px solid var(--border);padding-top:14px">' +
-        '<div style="font-size:14px;font-weight:600;margin-bottom:8px">历史到手价（每日采集归档）</div>' +
-        hist.map(h =>
+        '<div style="font-size:14px;font-weight:600;margin-bottom:8px">历史到手价走势（每日采集归档 · 共 ' + hist.length + ' 天）</div>' +
+        chartSvg +
+        [...hist].reverse().map(h =>
           '<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);font-size:13px">' +
           '<span class="muted">' + esc(h.date) + "</span>" +
           '<span class="price">' + yuan(h.price) + "</span></div>"

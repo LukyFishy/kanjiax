@@ -1,0 +1,45 @@
+/* 商品图使用卡片原有的容器与尺寸，缺图和加载失败共用一张占位图。 */
+.goods-photo { object-fit:contain; width:100%; height:100% }
+.picture > .goods-photo { max-width:100%; height:100%; width:100% }
+.picture > .no-photo { height:78% }
+.leader-pic { overflow:hidden; position:relative }
+.leader-pic > .goods-photo { position:absolute; inset:0; height:100%; max-width:100% }
+.product-overview { display:grid; grid-template-columns:minmax(250px, 33%) minmax(0,1fr); gap:clamp(22px,3vw,46px); padding:26px; align-items:center }
+.product-visual { aspect-ratio:1.2; position:relative; overflow:hidden; background:#f8f8fa; border-radius:14px }
+.product-visual .goods-photo { position:absolute; inset:0 }
+.product-visual .no-photo { padding:9% }
+.product-info .inline { font-size:14px; color:var(--muted) }
+.product-info h1 { font-size:clamp(20px,1.8vw,27px); margin:10px 0 18px; text-wrap:pretty }
+.product-prices { display:grid; align-items:center; grid-template-columns:1.25fr 1fr 1fr; padding:18px 22px; border-radius:14px; background:linear-gradient(110deg,#fff0e6,#fff8f4); gap:10px }
+.product-prices small { color:#8a533d; font-size:13px; display:block; margin-bottom:4px }
+.product-prices b,.product-prices strong { font:700 clamp(21px,2vw,30px)/1.3 var(--num); letter-spacing:-.03em }
+.product-prices strong { color:var(--hot); font-size:clamp(27px,2.6vw,40px) }
+.product-prices > div:last-child b { color:var(--hot) }
+.product-actions { display:flex; gap:12px; margin:22px 0 12px }
+.product-actions > * { min-height:46px; padding-inline:26px; font-size:16px }
+.product-actions .favorite[aria-pressed=true] { color:var(--hot); border-color:#ffcdbd }
+.favorite[aria-pressed=true] .ic { fill:currentColor }
+.product-actions button:disabled { background:#e7e7ec; color:#62626c; opacity:1; box-shadow:none; transform:none }
+.product-info .micro { margin-top:6px }
+@media(max-width:880px) {
+  .product-overview { grid-template-columns:30% 1fr; gap:18px; padding:18px }
+  .product-visual { aspect-ratio:1 }
+  .product-prices { padding:14px; gap:6px }
+  .product-prices strong { font-size:23px }
+  .product-prices b { font-size:19px }
+  .product-actions>* { padding-inline:18px; font-size:14px }
+}
+@media(max-width:680px) {
+  .product-overview { display:block; padding:14px }
+  .product-visual { aspect-ratio:1.6; max-height:280px; margin:0 auto 14px }
+  .product-info h1 { font-size:18px; margin-bottom:12px }
+  .product-prices { padding:13px 9px; grid-template-columns:1.15fr 1fr 1fr }
+  .product-prices small { font-size:11px }
+  .product-prices strong { font-size:clamp(16px,5.2vw,23px) }
+  .product-prices b { font-size:clamp(15px,4.5vw,20px) }
+  .product-actions { gap:8px; margin:15px 0 10px }
+  .product-actions > * { padding-inline:10px }
+  .product-actions .primary { flex:1 }
+  .product-actions .favorite { min-width:32% }
+  .product-info .micro { font-size:11px }
+}

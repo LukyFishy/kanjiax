@@ -10,6 +10,7 @@
     }
   ],
   "rewrites": [
+    { "source": "/api/goods/:id", "destination": "/api/goods?goods_id=:id" },
     { "source": "/live", "destination": "/web.html" },
     { "source": "/go", "destination": "/api/go" }
   ]

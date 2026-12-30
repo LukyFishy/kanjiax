@@ -23,13 +23,14 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote_plus, urlsplit, urlparse
+from urllib.parse import parse_qs, quote_plus, unquote, urlsplit, urlparse
 
 from adapter import TbkAdapter, TbkNoResults
 from collect_prices import collect as collect_watchlist_prices, load_watchlist
 from engine import (analyze_search_results, apply_reference_history, jd_elite_decision,
                     taobao_price_decision)
 from jd_adapter import JdAdapter
+from goods_data import goods_record, live_record, media_fields
 from price_history import (
     get_archive_item,
     history_summary_for_item,
@@ -464,13 +465,138 @@ POST_ROUTES = {
 }
 
 
-class Handler(BaseHTTPRequestHandler):
+def api_goods(query=None):
+    """列表直接返回数组，首页所需的匹配量与全库统计另放在响应头。"""
+    query = query or {}
+    data = summarize_archive_deals(
+        HISTORY_DIR, tab=query.get("tab", ["all"])[0],
+        category=query.get("category", [""])[0], query=query.get("q", [""])[0],
+        limit=None, watchlist_path=WATCHLIST_PATH, auto_watchlist_path=AUTO_WATCHLIST_PATH,
+    )
+    stats = data["stats"]
+    meta = {key: stats[key] for key in ("comparable_count", "low_count", "latest_date")}
+    items = [goods_record(row) for row in data["items"]]
+    for item in items:
+        if item["platform"] == "淘宝" and not item["image_url"]:
+            media = CACHE.get(("goods_media", item["id"]))
+            if media:
+                item["image_url"] = media["image_url"]
+    return items, meta
+
+
+def api_goods_detail(item_id, query, ip):
+    """默认读取本地归档。实时搜索入口可指定平台，始终按商品 ID 校验匹配。"""
+    source = query.get("source", ["archive"])[0]
+    if source not in {"archive", "tb", "jd"}:
+        return {"error": "不支持的商品来源"}, 400
+    if source == "archive":
+        record = get_archive_item(HISTORY_DIR, item_id, watchlist_path=WATCHLIST_PATH,
+                                  auto_watchlist_path=AUTO_WATCHLIST_PATH)
+        if not record:
+            return {"error": "未找到这件商品的归档记录"}, 404
+        result = goods_record(record, detail=True)
+        if (record["platform"] == "淘宝" and _looks_like_item_id(item_id)
+                and (not result["image_url"] or not result["original_url"])):
+            # 旧记录缺图或原链接时只补全媒体信息，不用实时价格覆盖归档价。
+            key = ("goods_media", item_id)
+            media = CACHE.get(key)
+            if media is None:
+                adapter = TbkAdapter.load()
+                if adapter.configured() and LIMITER.allow(ip):
+                    try:
+                        product = next((p for p in adapter.item_info(item_id)
+                                        if str(p["id"]) == item_id), None)
+                        if product:
+                            media = media_fields(product)
+                            CACHE.set(key, media)
+                    except Exception:
+                        pass  # 上游不可用时仍可查阅本地价格
+            for field, value in (media or {}).items():
+                result[field] = result[field] or value
+        return result, 200
+
+    elite = query.get("elite", ["1"])[0]
+    if source == "jd" and elite not in {"1", "2", "3"}:
+        return {"error": "无效的京东频道"}, 400
+    key = ("/api/jd", (("elite", (elite,)),)) if source == "jd" else ("/api/item", (("id", (item_id,)),))
+    response = CACHE.get(key)
+    if response is None:
+        if not LIMITER.allow(ip):
+            return {"error": "查询太频繁，请稍后再试"}, 429
+        response = api_jd({"elite": [elite]}) if source == "jd" else api_item({"id": [item_id]})
+        if response["ok"]:
+            CACHE.set(key, response)
+    if not response["ok"]:
+        return {"error": response["error"]}, 404
+    data = response["data"]
+    if source == "jd":
+        rows = data["ranked"]
+        row = next((r for r in rows if str(r.get("id")) == item_id), None)
+        if not row:
+            return {"error": "该商品已不在当前频道"}, 404
+        product = {**row["product"], "id": item_id, "platform": "京东"}
+        first = row is rows[0]
+        record = live_record(product, [], data["decision"] if first else None,
+                             data["evidence"] if first else [])
+    else:
+        product = data["product"]
+        if str(product["id"]) != item_id:
+            return {"error": "联盟返回的商品与查询不符"}, 404
+        record = live_record(product, data["reference_history"], data["decision"])
+    return goods_record(record, detail=True), 200
+
+
+class GoodsHandler(BaseHTTPRequestHandler):
+    """本地服务器与 Vercel 共享商品路由。"""
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        parsed = urlsplit(self.path)
+        query = parse_qs(parsed.query)
+        if parsed.path == "/api/goods":
+            item_id = query.get("goods_id", [None])[0]  # Vercel 路径重写
+        elif parsed.path.startswith("/api/goods/"):
+            item_id = unquote(parsed.path[len("/api/goods/"):])
+        else:
+            self._json({"error": "未知接口"}, 404)
+            return
+        try:
+            if item_id is None:
+                items, stats = api_goods(query)
+                self._json(items, headers={"X-Goods-Meta": json.dumps(stats, separators=(",", ":"))})
+            elif not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", item_id):
+                self._json({"error": "无效的商品 ID"}, 400)
+            else:
+                ip = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
+                data, status = api_goods_detail(item_id, query, ip)
+                self._json(data, status)
+        except Exception:
+            self._json({"error": "商品数据暂时不可用，请稍后重试"}, 500)
+
+    def _json(self, payload, status=200, headers=None):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class Handler(GoodsHandler):
     """本地 HTTP 服务：返回前端页面 + 提供数据查询与清单管理接口。"""
 
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
+        if path == "/api/goods" or path.startswith("/api/goods/"):
+            return super().do_GET()
         if path in ("/", "/index.html"):
             self._serve_html("index.html")
             return
@@ -545,16 +671,6 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": str(error)}, status=400)
         except Exception as error:
             self._json({"ok": False, "error": str(error)}, status=500)
-
-    def _json(self, payload, status=200):
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
 
     def _serve_asset(self, filename):
         # 只允许 assets 的直接子文件，目录和文件本身均不可通过链接跳转。

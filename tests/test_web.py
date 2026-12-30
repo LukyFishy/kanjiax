@@ -254,7 +254,7 @@ const sandbox = {
   fetch: async () => ({ ok: false, status: 500, text: async () => "" }),
   URL,
 };
-vm.runInNewContext(idxCode + "\nthis.__test = { isTaobaoItemInput, fixLiveImg, liveRowHTML, renderReferenceHistory, openItem, state, backToResults };", sandbox);
+vm.runInNewContext(idxCode + "\nthis.__test = { isTaobaoItemInput, fixLiveImg, liveRowHTML, renderReferenceHistory, openItem, state, livePath };", sandbox);
 const t = sandbox.__test;
 assert.equal(t.isTaobaoItemInput("xWbeg99sktqad9x5yOiQbxsAt9-djGP3KNH0Pkr4wRvHW3"), true);
 assert.equal(t.isTaobaoItemInput("123456"), true);
@@ -275,9 +275,9 @@ t.state.decision = { action: "买", reason: "ok" };
 t.state.evidence = ["证据1"];
 t.openItem(1);
 assert.equal(JSON.stringify(t.state.evidence), JSON.stringify(["证据1"]));
-assert.equal(JSON.stringify(t.state.itemEvidence), JSON.stringify([]));
+assert.equal(sandbox.location.hash, "#/goods/2?source=jd&elite=1");
 t.openItem(0);
-assert.equal(JSON.stringify(t.state.itemEvidence), JSON.stringify(["证据1"]));
+assert.equal(sandbox.location.hash, "#/goods/1?source=jd&elite=1");
 
 // 2. 检查 web.html 脚本语法与 fixImg 安全校验
 const webHtml = fs.readFileSync(process.argv[2], "utf8");

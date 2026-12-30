@@ -392,10 +392,9 @@
     const rows = result.ranked.slice(0, 15).map((r, i) => {
       const img = fixImg(r.product && r.product.pict_url);
       const imgTag = img ? '<img class="p-img" src="' + esc(img) + '" loading="lazy" alt="">' : "";
-      const href = fixImg(r.url || (r.product && r.product.url));
-      const nameHtml = href
-        ? '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:none">' + esc(r.name) + ' ↗</a>'
-        : esc(r.name);
+      const id = r.id || r.product?.id;
+      const href = 'index.html#/goods/' + encodeURIComponent(id) + (jd ? '?source=jd&elite=' + jdElite : '?source=tb');
+      const nameHtml = id ? '<a href="' + esc(href) + '">' + esc(r.name) + '</a>' : esc(r.name);
       const good = r.product && r.product.good_rate;
       const commCell = '<td data-label="佣金">' + (r.commission_rate != null ? esc(r.commission_rate) + "%" : "未知") + "</td>";
       const volCell = '<td data-label="' + (jd ? '近30天订单' : '销量') + '">' + num(r.volume) + "</td>";
@@ -482,7 +481,15 @@
     const d = data.decision;
     const color = ACTION_COLOR[d.action] || "#8A8A85";
     const img = fixImg(p.pict_url);
-    const link = fixImg(p.url);
+    const direct = fixImg(p.url);
+    let link = "";
+    if (direct) {
+      try {
+        const productUrl = new URL(direct);
+        if (!productUrl.username && !productUrl.password &&
+            /(^|\.)(taobao\.com|tmall\.com|tmall\.hk)$/i.test(productUrl.hostname)) link = productUrl.href;
+      } catch { /* 保留单品信息，忽略无效地址。 */ }
+    }
     const hist = data.reference_history || [];
     let historyHtml;
     if (hist.length) {
@@ -517,7 +524,7 @@
       '<div class="kv"><span class="k">销量</span>' + num(p.volume) + "</div>" +
       "</div>" +
       "<div>" + (img ? '<img class="item-img" src="' + esc(img) + '" alt="">' : "") +
-      (link ? '<a class="item-link" href="' + esc(link) + '" target="_blank" rel="noopener">查看淘宝商品页 →</a>' : "") +
+      (link ? '<a class="item-link" href="' + esc(link) + '" target="_blank" rel="noopener noreferrer">前往原商品官网</a>' : "") +
       "</div></div>" + historyHtml + "</div>";
     $("#result").innerHTML = html;
   }

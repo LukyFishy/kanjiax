@@ -41,6 +41,11 @@ from price_history import (
 DEFAULT_PORT = 8765
 MAX_BODY_BYTES = 1024 * 1024
 BASE_DIR = Path(__file__).resolve().parent
+ASSET_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".webp": "image/webp",
+}
 WATCHLIST_PATH = BASE_DIR / "watchlist.json"
 AUTO_WATCHLIST_PATH = BASE_DIR / "watchlist_auto.json"
 PRICE_DB_PATH = BASE_DIR / "price_history.sqlite3"
@@ -289,7 +294,7 @@ def resolve_shopping_url(query, *, allow_api=True):
 def api_watchlist(query=None):
     """查看 watchlist.json 每日采集清单。"""
     entries = _read_watchlist()
-    return {"ok": True, "data": {"items": entries}}
+    return {"ok": True, "data": {"items": entries, "read_only": read_only()}}
 
 
 def _write_watchlist_entry(payload, *, update):
@@ -472,6 +477,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/live", "/web.html"):
             self._serve_html("web.html")
             return
+        if path.startswith("/assets/"):
+            self._serve_asset(path.removeprefix("/assets/"))
+            return
         if path == "/go":
             ip = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
             target = resolve_shopping_url(query, allow_api=LIMITER.allow(ip))
@@ -548,13 +556,31 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _serve_asset(self, filename):
+        # 只允许 assets 的直接子文件，目录和文件本身均不可通过链接跳转。
+        body = None
+        if re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", filename):
+            asset = BASE_DIR / "assets" / filename
+            content_type = ASSET_TYPES.get(asset.suffix)
+            try:
+                if content_type and asset.resolve(strict=True) == asset and asset.is_file():
+                    body = asset.read_bytes()
+            except (OSError, RuntimeError):
+                pass
+        if body is None:
+            self._json({"ok": False, "error": "素材不存在"}, status=404)
+            return
+        self._send_content(body, content_type)
+
     def _serve_html(self, filename):
         page = Path(__file__).with_name(filename).read_text(encoding="utf-8")
         if filename == "index.html":
             page = page.replace("<body>", "<body data-local-api>", 1)
-        body = page.encode("utf-8")
+        self._send_content(page.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _send_content(self, body, content_type):
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.send_header("Content-Length", str(len(body)))
@@ -590,7 +616,7 @@ def main(argv=None):
     print("关闭本窗口或按 Ctrl+C 停止。")
     print("=" * 52)
     if open_browser:
-        webbrowser.open(url + "/live")
+        webbrowser.open(url + "/")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -4,7 +4,7 @@
 
 ![砍价侠好价首页，含搜索、降价榜、九类商品与价格走势](docs/images/kanjiax-home.png)
 
-**在电脑上打开** · 下载并解压[本版项目](https://github.com/LukyFishy/kanjiax/archive/refs/heads/feat/storefront-ui.zip)，安装 Python 3.10 或更高版本后，在 Windows 上双击 `启动砍价侠.bat`。在其他系统可进入项目目录运行 `python web.py`。浏览器将打开好价首页。
+**在电脑上打开** · 在当前分支的仓库页面选择 **Code → Download ZIP** 并解压。安装 Python 3.10 或更高版本后，在 Windows 上双击 `启动砍价侠.bat`。在其他系统可进入项目目录运行 `python web.py`。浏览器将打开好价首页。
 
 - 在「价格库」搜索商品，查看最近 30 天采集过的报价。点商品卡片前往购物平台，点「看走势」对比历史高低价。降幅按近 30 天内已记录的最高价计算。
 - 历史归档没有店铺照片。配图仅作[品类示意](docs/storefront-art.md)，规格和优惠以结算页为准。
@@ -17,7 +17,7 @@
 真实数据走**淘宝联盟 / 京东联盟官方 API**，不采用爬虫。仅依赖 Python 标准库，无第三方包。
 
 ```bash
-git clone -b feat/storefront-ui https://github.com/LukyFishy/kanjiax.git
+git clone https://github.com/jiaojiaosr4/kanjiax.git
 cd kanjiax
 python main.py
 ```

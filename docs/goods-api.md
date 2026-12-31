@@ -1,0 +1,128 @@
+# 商品列表与商品详情
+
+在项目根目录双击「启动砍价侠.bat」，或在该目录运行 `python web.py`。默认地址是 [http://127.0.0.1:8765/](http://127.0.0.1:8765/)。首页需要通过服务器打开。直接打开 HTML 文件时页面会提示如何启动服务。
+
+## GET /api/goods
+
+[打开商品列表](http://127.0.0.1:8765/api/goods)  ·  [搜索耳机](http://127.0.0.1:8765/api/goods?q=耳机)
+
+成功时 HTTP 200，响应体直接是 JSON 数组。没有匹配项时返回 `[]`。首页按原来的规则展示近 30 天内有至少 3 天报价的商品，同一天使用最后一条有效报价。每次显示 20 件，点击「加载更多」继续浏览。
+
+| 可选参数 | 含义 |
+| --- | --- |
+| `q` | 标题、分类或商品 ID 中的关键词 |
+| `category` | 分类名，如「数码」 |
+| `tab` | `all` 综合推荐、`drop` 降幅、`low` 低位、`high` 高位 |
+
+响应头 `X-Goods-Meta` 是 JSON 格式的全库统计，包含 `comparable_count`、`low_count`、`latest_date`，供首页横幅和更新时间使用。
+
+### 列表返回示例
+
+以下从本地归档的真实响应中截取一件商品。
+
+```json
+[
+  {
+    "name": "垃圾袋卫生间客厅日用好物宿舍特厚抽绳垃圾袋野营耐磨清洁袋居家",
+    "platform": "淘宝",
+    "category": "居家",
+    "image_url": null,
+    "current_price": 1.61,
+    "listed_price": 6.0,
+    "min_price": 1.51,
+    "drop_from_high_pct": 71.8,
+    "history": [
+      {
+        "date": "2026-12-26",
+        "price": 1.51
+      },
+      {
+        "date": "2026-12-27",
+        "price": 5.7
+      },
+      {
+        "date": "2026-12-28",
+        "price": 1.61
+      },
+      {
+        "date": "2026-12-29",
+        "price": 1.61
+      }
+    ],
+    "position": "均值",
+    "updated_at": "2026-12-29T21:38:19.347938+08:00",
+    "id": "aD8qznjSotMJd74KAmuzOqIjty-4VXaMa3ZC9ax9mOgdupr"
+  }
+]
+```
+
+## GET /api/goods/:id
+
+把 `:id` 换成列表某一项的字符串 `id`。成功时 HTTP 200，响应体为一件完整商品。点卡片、降价榜或「看走势」会在本站进入 `#/goods/<id>` 并单独请求该接口，刷新仍可打开。详情页和卡片共享本机收藏。
+
+[查看示例详情接口](http://127.0.0.1:8765/api/goods/aD8qznjSotMJd74KAmuzOqIjty-4VXaMa3ZC9ax9mOgdupr) · [打开站内详情页](http://127.0.0.1:8765/#/goods/aD8qznjSotMJd74KAmuzOqIjty-4VXaMa3ZC9ax9mOgdupr)
+
+### 详情返回示例
+
+```json
+{
+  "name": "垃圾袋卫生间客厅日用好物宿舍特厚抽绳垃圾袋野营耐磨清洁袋居家",
+  "platform": "淘宝",
+  "category": "居家",
+  "image_url": null,
+  "current_price": 1.61,
+  "listed_price": 6.0,
+  "min_price": 1.51,
+  "drop_from_high_pct": 71.8,
+  "history": [
+    {
+      "date": "2026-12-26",
+      "price": 1.51
+    },
+    {
+      "date": "2026-12-27",
+      "price": 5.7
+    },
+    {
+      "date": "2026-12-28",
+      "price": 1.61
+    },
+    {
+      "date": "2026-12-29",
+      "price": 1.61
+    }
+  ],
+  "position": "均值",
+  "updated_at": "2026-12-29T21:38:19.347938+08:00",
+  "id": "aD8qznjSotMJd74KAmuzOqIjty-4VXaMa3ZC9ax9mOgdupr",
+  "max_price": 5.7,
+  "avg_price": 2.6,
+  "decision": {
+    "action": "买",
+    "label": "当前有折扣",
+    "reason": "当前到手价比接口标价低 73.2%，可考虑入手。参考记录 4 天：最低 ¥1.51，最高 ¥5.7（同一商品链接，未核对规格和优惠资格）。"
+  },
+  "promotions": [
+    "直降0.3元",
+    "补贴4.09元"
+  ],
+  "review_status": "待核对规格和优惠资格",
+  "original_url": null,
+  "days": 4
+}
+```
+
+## 字段和异常
+
+- `current_price` 为最新到手价，`listed_price` 为标价，`min_price` 为近 30 天已记录的最低到手价，金额单位为人民币元。`history` 按日期升序排列，缺少报价的日期不会用虚构数据填补。
+- `drop_from_high_pct` 按（记录最高价 − 当前价）÷ 记录最高价 × 100 计算，最低为 0，保留一位小数。它与比较当前价和标价得出的折扣不同。
+- `image_url` 为本商品主图，缺失或加载失败时使用 `assets/placeholder.svg`。`original_url` 只出现在详情中。有效时，只有「前往原商品官网」按钮在新标签页打开它。
+- 上述旧记录没有主图和原始链接，所以两个字段为 `null`。新归档从联盟单品数据的 `pict_url` 和 `url` 保存对应字段。旧记录可使用明确的数字商品 ID 生成平台链接，或在配置了淘宝联盟时按 ID 尝试补齐。查不到原链接时禁用按钮，不跳转搜索页。
+- 来自实时查询的详情可选用 `?source=tb` 或 `?source=jd&elite=1`（京东频道 1 至 3）。需要对应平台凭证。实时结果没有可比记录时，最低价和降幅为 `null`。
+- 无效 ID 返回 HTTP 400，商品不存在返回 404，实时请求过于频繁返回 429，服务异常返回 500。错误响应示例如下。
+
+```json
+{
+  "error": "未找到这件商品的归档记录"
+}
+```

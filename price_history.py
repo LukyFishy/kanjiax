@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from goods_data import media_fields
 from engine import (
     analyze_price_history,
     apply_reference_history,
@@ -165,6 +166,7 @@ def make_observation(product, *, specification="", eligibility="", observed_at=N
         "item_id": item_id,
         "response_id": product.get("response_id", item_id),
         "title": product.get("name", ""),
+        **media_fields(product),
         "observed_at": now.isoformat(),
         "listed_price": read_price(product.get("price")),
         "checkout_price": checkout,
@@ -457,6 +459,7 @@ def _build_archive_record(item_id, day_map, meta, source_keyword=""):
         "item_id": item_id,
         "response_id": product_stub["response_id"],
         "name": title,
+        **media_fields(meta),
         "platform": platform,
         "category": primary_category,
         "categories": categories,
@@ -546,7 +549,7 @@ def summarize_archive_deals(
             )
         ]
 
-    safe_limit = max(1, min(int(limit or 30), 100))
+    safe_limit = None if limit is None else max(1, min(int(limit or 30), 100))
     return {
         "tab": tab,
         "category": cat_filter,

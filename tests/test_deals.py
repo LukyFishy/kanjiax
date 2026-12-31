@@ -272,12 +272,12 @@ const fractionalHistory = [
 ];
 assert.ok(t.renderLivePriceChart(fractionalHistory, null).includes("中段 ¥1.61"));
 
-// 2. 推荐页与商品名片直跳购物页（含 XSS 转义）
+// 2. 推荐页与商品名片进入站内详情（含 XSS 转义）
 t.apiStatus.checked = true;
 t.apiStatus.available = true;
 t.state.dealsStats = { total_tracked: 10, comparable_count: 8, dropped_count: 2, low_count: 5, high_count: 1, latest_date: "2026-12-28", categories: [{ name: "<b>耳机</b>", count: 2 }] };
 t.state.dealsItems = [{
-  item_id: "id-1", name: "<script>x</script>耳机", platform: "淘宝", category: "<b>耳机</b>",
+  id: "id-1", name: "<script>x</script>耳机", platform: "淘宝", category: "<b>耳机</b>",
   listed_price: 250, current_price: 100, min_price: 100, max_price: 200, avg_price: 150,
   days: 3, position: "低位", distance_to_low_pct: 0, drop_from_high_pct: 50,
   promotions: ["满200减100"], updated_at: "2026-12-28T10:00:00+08:00", review_status: "待核对",
@@ -286,31 +286,36 @@ t.state.dealsItems = [{
 }];
 t.state.dealsMatched = 1;
 const homeHtml = t.renderHome();
-assert.ok(homeHtml.includes("点击名片直达购物页"));
+assert.ok(homeHtml.includes("点击商品查看详情"));
 assert.ok(homeHtml.includes('data-save="0"'));
-assert.ok(homeHtml.includes("配图为品类示意"));
+assert.ok(homeHtml.includes("assets/placeholder.svg"));
 assert.ok(homeHtml.includes("assets/hero.webp"));
-assert.ok(homeHtml.includes('href="/go?'));
-assert.ok(homeHtml.includes('target="_blank"'));
+assert.ok(homeHtml.includes('href="#/goods/id-1"'));
+assert.ok(!homeHtml.includes('target="_blank"'));
 assert.ok(homeHtml.includes('data-deal-idx="0"'));
 assert.ok(!homeHtml.includes("<script>x</script>"));
 assert.ok(homeHtml.includes("&lt;script&gt;x&lt;/script&gt;"));
 
-t.state.dealItem = t.state.dealsItems[0];
+t.state.dealItem = {...t.state.dealsItems[0], original_url:"https://item.taobao.com/item.htm?id=123456"};
+assert.equal(t.shopLinkFor({original_url:"javascript:alert(1)"}),"");
+assert.equal(t.shopLinkFor({original_url:"https://taobao.com.example.org/x"}),"");
 const detailHtml = t.renderDealDetail();
-assert.ok(detailHtml.includes("商品价格走势与建议"));
-assert.ok(detailHtml.includes('href="/go?'));
+assert.ok(detailHtml.includes("前往原商品官网"));
+assert.ok(detailHtml.includes('data-save="detail"'));
+assert.equal(detailHtml.split('target="_blank"').length, 2);
+assert.ok(detailHtml.includes('href="https://item.taobao.com/item.htm?id=123456"'));
 assert.ok(detailHtml.includes("<svg"));
 
-// 3. 搜索行直接跳转到真实购物链接 + 历史徽标
+// 3. 搜索行也使用内部详情链接 + 历史徽标
 const rowHtml = t.liveRowHTML({
-  platform: "淘宝", name: "测试", price: 200, coupon_price: 100, discount_pct: 50,
+  id:"123456", platform: "淘宝", name: "测试", price: 200, coupon_price: 100, discount_pct: 50,
   url: "https://item.taobao.com/item.htm?id=123456",
   product: {},
   history_summary: { days: 5, min: 100, max: 180, position: "低位", distance_to_low_pct: 0 },
 }, 0);
 assert.ok(rowHtml.includes("近30天低位 · 5天"));
-assert.ok(rowHtml.includes('href="https://item.taobao.com/item.htm?id=123456"'));
+assert.ok(rowHtml.includes('href="#/goods/123456?source=tb"'));
+assert.ok(!rowHtml.includes('target="_blank"'));
 
 // 4. web.html 走势图语法与商品外链
 const webHtml = fs.readFileSync(process.argv[2], "utf8");

@@ -206,6 +206,28 @@ def _upsert(connection, observation):
     return key, day, cursor.rowcount
 
 
+def save_observation_batch(observations, database):
+    """主线程一次提交一批。返回各记录的可比天数，过时报价返回 None。"""
+    counts = []
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        _ensure_schema(connection)
+        for observation in observations:
+            key, day, written = _upsert(connection, observation)
+            if not written:
+                counts.append(None)
+            elif not observation["specification"]:
+                counts.append(0)
+            else:
+                start = day - timedelta(days=29)
+                count = connection.execute("""
+                    SELECT COUNT(*) FROM price_observations
+                    WHERE platform = ? AND item_id = ? AND price_context = ? AND day BETWEEN ? AND ?
+                """, (*key, start.isoformat(), day.isoformat())).fetchone()[0]
+                counts.append(count)
+    return counts
+
+
 def save_observation(observation, database, *, require_write=True):
     """返回同一条件近 30 天的记录。定时采集要求本次写入生效。"""
 
@@ -234,7 +256,7 @@ def record_price(product, *, specification="", eligibility="",
     return save_observation(observation, database, require_write=False)
 
 
-def write_json_atomic(target, data):
+def write_json_atomic(target, data, *, compact=False):
     """仅在文件完整写入后替换清单或发布报价。"""
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -242,7 +264,16 @@ def write_json_atomic(target, data):
     temporary = Path(stream.name)
     try:
         with stream:
-            json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            if compact:
+                # 每行一件商品，减少大批次归档的缩进和 Git 差异开销。
+                stream.write("[\n")
+                for idx, row in enumerate(data):
+                    if idx:
+                        stream.write(",\n")
+                    json.dump(row, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+                stream.write("\n]")
+            else:
+                json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
             stream.write("\n")
         temporary.replace(target)
     finally:
@@ -266,7 +297,7 @@ def archive_observations(directory, observations):
     directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(CHINA_TIME).strftime("%Y-%m-%dT%H%M%S-%f")
     target = directory / f"{stamp}.json"
-    write_json_atomic(target, observations)
+    write_json_atomic(target, observations, compact=True)
     return target
 
 

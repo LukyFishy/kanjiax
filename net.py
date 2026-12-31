@@ -27,14 +27,18 @@ def describe_network_error(exc):
     return str(reason)
 
 
-def fetch_json(req, *, service, timeout=15, retries=2, sleep=time.sleep):
+def fetch_json(req, *, service, timeout=15, retries=2, sleep=time.sleep, budget=None):
     """请求并解析 JSON；网络类错误和 5xx 自动重试，4xx 与坏 JSON 立即报错。"""
     last = None
     for attempt in range(retries + 1):
+        if budget is not None:
+            budget.acquire()
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
+            if exc.code == 429 and budget is not None:
+                budget.stop("上游返回 HTTP 429，停止本轮请求")
             if exc.code < 500:
                 raise RuntimeError(f"{service}请求被拒绝：HTTP {exc.code}") from exc
             last = exc

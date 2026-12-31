@@ -178,6 +178,7 @@ class TbkAdapter:
         self.app_key = str(app_key).strip() if app_key is not None else ""
         self.app_secret = str(app_secret).strip() if app_secret is not None else ""
         self.adzone_id = str(adzone_id).strip() if adzone_id is not None else ""
+        self.request_budget = None
 
     @classmethod
     def from_env(cls):
@@ -227,6 +228,8 @@ class TbkAdapter:
         all_params["sign"] = self._sign(all_params)
         url = self.GATEWAY + "?" + urllib.parse.urlencode(all_params)
         req = urllib.request.Request(url, headers={"User-Agent": "KanjiaX/1.0"})
+        if self.request_budget is not None:
+            return fetch_json(req, service="淘宝联盟", budget=self.request_budget)
         return fetch_json(req, service="淘宝联盟")
 
     def search(self, keyword, page_size=20, page_no=1):

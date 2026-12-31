@@ -1,4 +1,5 @@
 """商品接口回归测试，使用临时归档和本机 HTTP 服务，不访问电商网站。"""
+import gzip
 import json
 import tempfile
 import threading
@@ -213,6 +214,23 @@ class GoodsTests(unittest.TestCase):
             self.assertEqual(len(self.request("/api/goods")), 2)
             tb.configured.return_value = False
             self.assertEqual(self.request("/api/goods?source=tb&q=abc"), [])
+
+    def test_large_catalog_keeps_identical_json_with_and_without_gzip(self):
+        self.serve(handler)
+        rows = [{"id": str(i), "name": "测试商品" * 5} for i in range(10000)]
+        with patch.object(web, "api_goods", return_value=(rows, {})):
+            for accepted, compressed in (("br, gzip", True), ("gzip;q=0", False), ("identity", False)):
+                conn = HTTPConnection(*self.address, timeout=5)
+                try:
+                    conn.request("GET", "/api/goods", headers={"Accept-Encoding": accepted})
+                    response = conn.getresponse()
+                    body = response.read()
+                    self.assertEqual(response.getheader("Vary"), "Accept-Encoding")
+                    self.assertEqual(response.getheader("Content-Encoding"), "gzip" if compressed else None)
+                    self.assertEqual(len(body), int(response.getheader("Content-Length")))
+                    self.assertEqual(json.loads(gzip.decompress(body) if compressed else body), rows)
+                finally:
+                    conn.close()
 
     def test_invalid_and_missing_ids(self):
         self.serve()

@@ -14,6 +14,7 @@
 # 凭证从 config.json 读取（密钥只在后端，绝不暴露到页面）。
 
 import argparse
+import gzip
 import json
 import os
 import re
@@ -784,8 +785,18 @@ class GoodsHandler(BaseHTTPRequestHandler):
             self._json({"error": "商品数据暂时不可用，请稍后重试"}, 500)
 
     def _json(self, payload, status=200, headers=None):
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        # 万件商品叠加 30 天走势时响应可达十几 MB，只为支持 gzip 的客户端压缩。
+        large_list = isinstance(payload, list) and len(body) >= 512 * 1024
+        encoding = self.headers.get("Accept-Encoding", "").lower()
+        compress = large_list and "gzip" in (part.strip() for part in encoding.split(","))
+        if compress:
+            body = gzip.compress(body, compresslevel=5)
         self.send_response(status)
+        if large_list:
+            self.send_header("Vary", "Accept-Encoding")
+        if compress:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")

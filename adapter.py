@@ -229,7 +229,7 @@ class TbkAdapter:
         req = urllib.request.Request(url, headers={"User-Agent": "KanjiaX/1.0"})
         return fetch_json(req, service="淘宝联盟")
 
-    def search(self, keyword, page_size=20):
+    def search(self, keyword, page_size=20, page_no=1):
         """关键词搜索淘宝商品，返回真实价格、券后价、佣金、销量。
 
         接口：taobao.tbk.dg.material.optional.upgrade（物料搜索升级版）
@@ -244,7 +244,7 @@ class TbkAdapter:
             "adzone_id": self.adzone_id,
             "page_size": page_size,
             "platform": "2",  # 无线端
-            "page_no": 1,
+            "page_no": int(page_no),
         }
         data = self._call("taobao.tbk.dg.material.optional.upgrade", biz)
 

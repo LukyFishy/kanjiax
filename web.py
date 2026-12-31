@@ -27,13 +27,16 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote_plus, unquote, urlsplit, urlparse
 
 from adapter import TbkAdapter, TbkNoResults
-from collect_prices import collect as collect_watchlist_prices, load_watchlist
-from engine import (analyze_search_results, apply_reference_history, jd_elite_decision,
+from collect_prices import collect as collect_watchlist_prices, load_keywords, load_watchlist
+from engine import (analyze_search_results, apply_reference_history, jd_elite_decision, read_price,
                     taobao_price_decision)
 from jd_adapter import JdAdapter
 from goods_data import goods_record, live_record, media_fields
 from price_history import (
+    RECOMMEND_CATEGORIES,
+    classify_recommend_categories,
     get_archive_item,
+    load_archive_index,
     history_summary_for_item,
     reference_history,
     summarize_archive_deals,
@@ -481,6 +484,8 @@ def _lookup_media(adapter, item_id):
                         if str(p.get("id")) == item_id), None)
         if product:
             media = media_fields(product)
+            media["current_price"] = read_price(product.get("coupon_price"))
+            media["listed_price"] = read_price(product.get("price"))
             if any(media.values()):
                 _MEDIA_CACHE.set(item_id, media)
                 return media
@@ -527,6 +532,9 @@ def _first_page_ids(items, data):
 
 
 def _apply_media(item, media):
+    if item.get("current_price") is None and media.get("current_price") is not None:
+        item["current_price"] = media["current_price"]
+        item["listed_price"] = media.get("listed_price") or item.get("listed_price")
     if not item["img"]:
         item["img"] = item["image_url"] = media.get("image_url")
     if "original_url" in item and not item["original_url"]:
@@ -539,15 +547,15 @@ def _fill_media(items, ip, *, visible=None):
     pending = {}
     missing = []
     for item in items:
-        if item["img"] and (not detail or item["original_url"]):
+        if item["img"] and item["current_price"] is not None and (not detail or item["original_url"]):
             continue
         key = item["id"]
         if item["platform"] != "淘宝" or not _looks_like_item_id(key):
             continue
         _apply_media(item, _MEDIA_CACHE.get(key) or {})
         needs_link = detail and not item["original_url"]
-        needs_image = not item["img"] and (detail or key in visible)
-        if needs_link or needs_image:
+        needs_data = (not item["img"] or item["current_price"] is None) and (detail or key in visible)
+        if needs_link or needs_data:
             missing.append(item)
     if not missing:
         return
@@ -563,16 +571,112 @@ def _fill_media(items, ip, *, visible=None):
         _apply_media(pending[job], job.result())
 
 
+def _catalog_record(product, index, keyword=""):
+    """先保留联盟商品本身，只有同平台、同 ID 的归档才能补充历史。"""
+    platform = product["platform"]
+    item_id = str(product["id"])
+    archived = index["catalog_ids"].get((platform, item_id))
+    days = index["items_days"].get(archived, {})
+    history = [{"date": day.isoformat(), "price": days[day][1]} for day in sorted(days)]
+    record = live_record(product, history, None)
+    record["category"], record["categories"] = classify_recommend_categories(product["name"], keyword)
+    if archived:
+        meta = index["items_meta"][archived][1]
+        for field, value in media_fields(meta).items():
+            record[field] = record.get(field) or value
+        record["archive_id"] = str(archived)
+    return record
+
+
+def _tb_catalog_query(q, category, page):
+    if q:
+        return q, page
+    # 无关键词浏览时逐页轮换已有采集词，避免一次请求整个关键词库。
+    try:
+        words = [entry["keyword"] for entry in load_keywords(BASE_DIR / "collect_keywords.json")]
+    except (OSError, ValueError):
+        words = []
+    if category:
+        words = [word for word in words if category in classify_recommend_categories(word, word)[1]]
+    if not words:
+        return category or "日用百货", page
+    page_index, offset = divmod(page - 1, len(words))
+    return words[offset], page_index + 1
+
+
+def _catalog_products(source, keyword, elite, page, ip):
+    key = ("catalog", source, keyword, elite, page)
+    products = CACHE.get(key)
+    if products is not None:
+        return products
+    adapter = TbkAdapter.load() if source == "tb" else JdAdapter.load()
+    if not adapter.configured():
+        return []
+    if not LIMITER.allow(ip):
+        raise PermissionError
+    if source == "tb":
+        try:
+            products = adapter.search(keyword, page_size=20, page_no=page)
+        except TbkNoResults:
+            products = []
+    else:
+        products = adapter.jingfen_select(elite_id=elite, page_size=20, page_index=page)
+    CACHE.set(key, products)
+    return products
+
+
+def api_catalog_page(query, ip):
+    """实时页与价格库返回同一商品数组，不要求商品有历史或折扣。"""
+    source = query["source"][0]
+    raw_page = query.get("page", ["1"])[0]
+    raw_elite = query.get("elite", ["1"])[0]
+    q = query.get("q", [""])[0].strip()
+    category = query.get("category", [""])[0].strip()
+    if (not re.fullmatch(r"[1-9][0-9]{0,3}", raw_page) or raw_elite not in {"1", "2", "3"}
+            or len(q) > 160 or (category and category not in RECOMMEND_CATEGORIES)):
+        return {"error": "页码、频道或搜索条件无效"}, {}, 400
+    page, elite = int(raw_page), int(raw_elite)
+    keyword, number = _tb_catalog_query(q, category, page) if source == "tb" else ("", page)
+    try:
+        products = _catalog_products(source, keyword, elite, number, ip)
+    except PermissionError:
+        return {"error": "查询太频繁，请稍后再试"}, {}, 429
+    except Exception:
+        return {"error": "联盟商品暂时不可用"}, {}, 502
+    items = []
+    index = load_archive_index(HISTORY_DIR)
+    platform = "淘宝" if source == "tb" else "京东"
+    for product in products:
+        item_id = str(product.get("id") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", item_id) or not product.get("name"):
+            continue
+        record = _catalog_record({**product, "platform": platform}, index, keyword)
+        if source == "jd" and not all(t in record["name"].lower() for t in q.lower().split()):
+            continue
+        if category and category not in record["categories"] and (source == "jd" or q):
+            continue
+        item = goods_record(record)
+        item.update(source=source, page=page)
+        if "archive_id" in record:
+            item["archive_id"] = record["archive_id"]
+        if source == "jd":
+            item["elite"] = elite
+        else:
+            CACHE.set(("catalog-item", item_id), goods_record(record, detail=True))
+        items.append(item)
+    return items, {"has_more": bool(products) and page < 9999}, 200
+
+
 def api_goods(query=None, ip="local", image_ids=""):
     """列表直接返回数组，首页所需的匹配量与全库统计另放在响应头。"""
     query = query or {}
     data = summarize_archive_deals(
         HISTORY_DIR, tab=query.get("tab", ["all"])[0],
         category=query.get("category", [""])[0], query=query.get("q", [""])[0],
-        limit=None, watchlist_path=WATCHLIST_PATH, auto_watchlist_path=AUTO_WATCHLIST_PATH,
+        limit=None, full_catalog=True, watchlist_path=WATCHLIST_PATH, auto_watchlist_path=AUTO_WATCHLIST_PATH,
     )
     stats = data["stats"]
-    meta = {key: stats[key] for key in ("comparable_count", "low_count", "latest_date")}
+    meta = {key: stats[key] for key in ("catalog_count", "comparable_count", "low_count", "latest_date")}
     items = [goods_record(row) for row in data["items"]]
     # 分页提示只影响旧数据补图的优先级，不改变过滤、顺序或返回的商品数组。
     visible = set(image_ids.split(",")[:_MEDIA_PAGE]) if image_ids else _first_page_ids(items, data)
@@ -586,7 +690,7 @@ def api_goods_detail(item_id, query, ip):
     if source not in {"archive", "tb", "jd"}:
         return {"error": "不支持的商品来源"}, 400
     if source == "archive":
-        record = get_archive_item(HISTORY_DIR, item_id, watchlist_path=WATCHLIST_PATH,
+        record = get_archive_item(HISTORY_DIR, item_id, full_catalog=True, watchlist_path=WATCHLIST_PATH,
                                   auto_watchlist_path=AUTO_WATCHLIST_PATH)
         if not record:
             return {"error": "未找到这件商品的归档记录"}, 404
@@ -597,15 +701,34 @@ def api_goods_detail(item_id, query, ip):
     elite = query.get("elite", ["1"])[0]
     if source == "jd" and elite not in {"1", "2", "3"}:
         return {"error": "无效的京东频道"}, 400
+    if source == "jd" and "page" in query:
+        page = query["page"][0]
+        if not re.fullmatch(r"[1-9][0-9]{0,3}", page):
+            return {"error": "无效的页码"}, 400
+        try:
+            products = _catalog_products("jd", "", int(elite), int(page), ip)
+        except PermissionError:
+            return {"error": "查询太频繁，请稍后再试"}, 429
+        product = next((p for p in products if str(p.get("id")) == item_id), None)
+        if not product:
+            return {"error": "该商品已不在当前频道"}, 404
+        record = _catalog_record({**product, "platform": "京东"}, load_archive_index(HISTORY_DIR))
+        return goods_record(record, detail=True), 200
     key = ("/api/jd", (("elite", (elite,)),)) if source == "jd" else ("/api/item", (("id", (item_id,)),))
     response = CACHE.get(key)
     if response is None:
         if not LIMITER.allow(ip):
             return {"error": "查询太频繁，请稍后再试"}, 429
-        response = api_jd({"elite": [elite]}) if source == "jd" else api_item({"id": [item_id]})
+        try:
+            response = api_jd({"elite": [elite]}) if source == "jd" else api_item({"id": [item_id]})
+        except Exception:
+            response = {"ok": False, "error": "联盟暂时无法查询商品"}
         if response["ok"]:
             CACHE.set(key, response)
     if not response["ok"]:
+        fallback = CACHE.get(("catalog-item", item_id)) if source == "tb" else None
+        if fallback:
+            return fallback, 200
         return {"error": response["error"]}, 404
     data = response["data"]
     if source == "jd":
@@ -621,7 +744,10 @@ def api_goods_detail(item_id, query, ip):
         product = data["product"]
         if str(product["id"]) != item_id:
             return {"error": "联盟返回的商品与查询不符"}, 404
-        record = live_record(product, data["reference_history"], data["decision"])
+        record = _catalog_record(product, load_archive_index(HISTORY_DIR))
+        record["decision"] = data["decision"]
+        if not record["history"] and data["reference_history"]:
+            record = live_record(product, data["reference_history"], data["decision"])
     return goods_record(record, detail=True), 200
 
 
@@ -643,7 +769,10 @@ class GoodsHandler(BaseHTTPRequestHandler):
             return
         ip = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
         try:
-            if item_id is None:
+            if item_id is None and query.get("source", [""])[0] in {"tb", "jd"}:
+                items, stats, status = api_catalog_page(query, ip)
+                self._json(items, status, headers={"X-Goods-Meta": json.dumps(stats)})
+            elif item_id is None:
                 items, stats = api_goods(query, ip, self.headers.get("X-Goods-Image-Ids", ""))
                 self._json(items, headers={"X-Goods-Meta": json.dumps(stats, separators=(",", ":"))})
             elif not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", item_id):

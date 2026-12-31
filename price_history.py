@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from goods_data import media_fields
+from goods_data import media_fields, product_image
 from engine import (
     analyze_price_history,
     apply_reference_history,
@@ -298,7 +298,9 @@ def _build_archive_index(directory, today):
     start = today - timedelta(days=29)
     alias_days = {}
     items_days = {}
+    catalog_ids = {}
     items_meta = {}
+    latest_images = {}
     latest_date = ""
 
     for path in Path(directory).glob("*.json"):
@@ -331,6 +333,12 @@ def _build_archive_index(directory, today):
                 prev_item = item_bucket.get(day)
                 if prev_item is None or observed > prev_item[0]:
                     item_bucket[day] = (observed, price)
+                # 报价与图片单独取最新值，避免缺图的新报价覆盖同一商品的有效主图。
+                image = product_image(row)
+                if image:
+                    key = (row.get("platform") or "淘宝", row_item_id)
+                    if key not in latest_images or observed > latest_images[key][0]:
+                        latest_images[key] = (observed, image)
                 prev_meta = items_meta.get(row_item_id)
                 if prev_meta is None or observed > prev_meta[0]:
                     items_meta[row_item_id] = (observed, row)
@@ -338,13 +346,21 @@ def _build_archive_index(directory, today):
             for alias in (row_item_id, row_response_id):
                 if not alias:
                     continue
+                if row_item_id:
+                    catalog_ids[(row.get("platform") or "淘宝", str(alias))] = row_item_id
                 bucket = alias_days.setdefault(alias, {})
                 prev = bucket.get(day)
                 if prev is None or observed > prev[0]:
                     bucket[day] = (observed, price)
 
+    for item_id, (_, meta) in items_meta.items():
+        image = latest_images.get((meta.get("platform") or "淘宝", item_id))
+        if image:
+            meta["img"] = image[1]
+
     return {
         "alias_days": alias_days,
+        "catalog_ids": catalog_ids,
         "items_days": items_days,
         "items_meta": items_meta,
         "latest_date": latest_date,
@@ -356,7 +372,7 @@ def load_archive_index(directory, *, today=None):
     today = today or datetime.now(CHINA_TIME).date()
     root = Path(directory)
     if not root.is_dir():
-        return {"alias_days": {}, "items_days": {}, "items_meta": {}, "latest_date": ""}
+        return {"alias_days": {}, "catalog_ids": {}, "items_days": {}, "items_meta": {}, "latest_date": ""}
     start = today - timedelta(days=29)
     sig_parts = []
     for path in root.glob("*.json"):
@@ -403,23 +419,39 @@ def reference_history(directory, item_id, *, response_id=None, today=None):
     return [{"date": day.isoformat(), "price": latest[day][1]} for day in sorted(latest)]
 
 
-def _load_source_keywords(watchlist_path=None, auto_watchlist_path=None):
-    """从自动采集池读取商品对应的采集关键词（缺文件时静默忽略）。"""
-    keywords = {}
-    if auto_watchlist_path:
-        path = Path(auto_watchlist_path)
-        if path.is_file():
-            try:
-                rows = json.loads(path.read_text(encoding="utf-8-sig"))
-                if isinstance(rows, list):
-                    for row in rows:
-                        if isinstance(row, dict) and row.get("item_id"):
-                            kw = str(row.get("source_keyword") or "").strip()
-                            if kw:
-                                keywords[str(row["item_id"]).strip()] = kw
-            except (OSError, ValueError):
-                pass
-    return keywords
+def _catalog_entries(watchlist_path=None, auto_watchlist_path=None):
+    """清单也是商品来源。未采集过的记录只使用公开商品字段。"""
+    entries = {}
+    for source in (auto_watchlist_path, watchlist_path):
+        if not source:
+            continue
+        try:
+            rows = json.loads(Path(source).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            key = str(row.get("item_id") or "").strip()
+            if key and key not in entries:
+                entries[key] = row
+    return entries
+
+
+def _unquoted_record(item_id, entry):
+    name = str(entry.get("name") or entry.get("title") or item_id).strip()
+    category, categories = classify_recommend_categories(name, entry.get("source_keyword"))
+    return {
+        "item_id": item_id, "platform": entry.get("platform") or "淘宝", "name": name,
+        "category": category, "categories": categories, **media_fields(entry),
+        "listed_price": read_price(entry.get("listed_price") or entry.get("price")),
+        "current_price": read_price(entry.get("current_price") or entry.get("coupon_price")),
+        "min_price": None, "max_price": None, "avg_price": None, "history": [],
+        "days": 0, "position": "待判断", "drop_from_high_pct": None, "decision": None,
+        "updated_at": "", "promotions": [], "review_status": "尚未采集到历史报价",
+    }
 
 
 def _build_archive_record(item_id, day_map, meta, source_keyword=""):
@@ -488,6 +520,7 @@ def summarize_archive_deals(
     category="",
     query="",
     limit=30,
+    full_catalog=False,
     watchlist_path=None,
     auto_watchlist_path=None,
     today=None,
@@ -496,17 +529,22 @@ def summarize_archive_deals(
     index = load_archive_index(directory, today=today)
     items_days = index["items_days"]
     items_meta = index["items_meta"]
-    source_keywords = _load_source_keywords(watchlist_path, auto_watchlist_path)
+    entries = _catalog_entries(watchlist_path, auto_watchlist_path)
 
     comparable = []
+    recent = []
     cat_counts = {cat: 0 for cat in RECOMMEND_CATEGORIES}
     dropped_count = low_count = high_count = 0
 
     for item_id, day_map in items_days.items():
-        if len(day_map) < 3:
+        if len(day_map) < 3 and not full_catalog:
             continue
-        meta = items_meta.get(item_id, (None, {}))[1]
-        rec = _build_archive_record(item_id, day_map, meta, source_keywords.get(item_id, ""))
+        meta = items_meta[item_id][1]
+        keyword = entries.get(item_id, {}).get("source_keyword", "")
+        rec = _build_archive_record(item_id, day_map, meta, keyword)
+        if len(day_map) < 3:
+            recent.append(rec)
+            continue
         comparable.append(rec)
         for cat in rec["categories"]:
             if cat in cat_counts:
@@ -535,6 +573,22 @@ def summarize_archive_deals(
         filtered = list(comparable)
         filtered.sort(key=lambda r: (-r["drop_from_high_pct"], -(r["discount_pct"] or 0), -r["days"]))
 
+    if full_catalog and tab == "all":
+        # 排行榜仍只比较至少三天的报价。综合列表穿插新商品，不让它们沉到末页。
+        recent.extend(_unquoted_record(key, entry) for key, entry in entries.items()
+                      if key not in items_days)
+        recent.sort(key=lambda item: item["updated_at"], reverse=True)
+        ranked = iter(filtered)
+        incoming = iter(recent)
+        filtered = []
+        for row in ranked:
+            filtered.append(row)
+            if len(filtered) % 5 == 4:
+                new = next(incoming, None)
+                if new:
+                    filtered.append(new)
+        filtered.extend(incoming)
+
     cat_filter = (category or "").strip()
     if cat_filter:
         filtered = [r for r in filtered if cat_filter in r["categories"]]
@@ -558,6 +612,7 @@ def summarize_archive_deals(
         "items": filtered[:safe_limit],
         "stats": {
             "total_tracked": len(items_days),
+            "catalog_count": len(items_days.keys() | entries.keys()),
             "comparable_count": len(comparable),
             "dropped_count": dropped_count,
             "low_count": low_count,
@@ -575,6 +630,7 @@ def get_archive_item(
     watchlist_path=None,
     auto_watchlist_path=None,
     today=None,
+    full_catalog=False,
 ):
     """按商品 ID 读取单件归档商品的完整 30 天走势与决策。"""
     target = str(item_id or "").strip()
@@ -582,11 +638,11 @@ def get_archive_item(
         return None
     index = load_archive_index(directory, today=today)
     day_map = index["items_days"].get(target)
+    entries = _catalog_entries(watchlist_path, auto_watchlist_path)
     if not day_map:
-        return None
-    meta = index["items_meta"].get(target, (None, {}))[1]
-    source_keywords = _load_source_keywords(watchlist_path, auto_watchlist_path)
-    return _build_archive_record(target, day_map, meta, source_keywords.get(target, ""))
+        return _unquoted_record(target, entries[target]) if full_catalog and target in entries else None
+    meta = index["items_meta"][target][1]
+    return _build_archive_record(target, day_map, meta, entries.get(target, {}).get("source_keyword", ""))
 
 
 def history_summary_for_item(directory, item_id, current_price, *, response_id=None, today=None):

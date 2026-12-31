@@ -18,7 +18,8 @@ def public_url(value, *, shop=False):
         host = (parsed.hostname or "").lower()
         if parsed.scheme not in ("http", "https") or not host or parsed.username is not None:
             return None
-        if shop and parsed.port not in (None, 80, 443):
+        port = parsed.port  # 同时校验图片 URL 的端口格式和范围
+        if shop and port not in (None, 80, 443):
             return None
     except ValueError:
         return None
@@ -29,8 +30,17 @@ def public_url(value, *, shop=False):
     return url
 
 
+def product_image(product):
+    """新接口、旧归档和联盟原始数据都取首个有效原图地址。"""
+    for field in ("img", "image_url", "pict_url"):
+        url = public_url(product.get(field))
+        if url:
+            return url
+    return None
+
+
 def media_fields(product):
-    image = public_url(product.get("image_url") or product.get("pict_url"))
+    image = product_image(product)
     original = public_url(product.get("original_url") or product.get("url"), shop=True)
     return {"image_url": image, "original_url": original}
 
@@ -49,10 +59,11 @@ def product_url(item):
 
 
 def goods_record(item, *, detail=False):
-    fields = ("name", "platform", "category", "image_url", "current_price", "listed_price",
+    fields = ("name", "platform", "category", "current_price", "listed_price",
               "min_price", "drop_from_high_pct", "history", "position", "updated_at")
     result = {key: item.get(key) for key in fields}
     result["id"] = str(item["item_id"])
+    result["img"] = result["image_url"] = product_image(item)
     if detail:
         for key in ("max_price", "avg_price", "decision", "promotions", "review_status",
                     "volume", "good_rate", "evidence"):

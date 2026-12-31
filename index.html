@@ -141,14 +141,21 @@ async function loadRecommendations(opts={}){
     if(state.dealsTab!=='all')params.set('tab',state.dealsTab);
     if(state.dealsCategory)params.set('category',state.dealsCategory);
     if(state.dealsQuery)params.set('q',state.dealsQuery);
-    const res=await fetch('/api/goods'+(params.size?'?'+params:''),{cache:'no-store'});
+    const url='/api/goods'+(params.size?'?'+params:'');
+    const res=await fetch(url,{cache:'no-store'});
     const items=await readJSON(res);
     if(request!==feedRequest)return;
     if(!res.ok||!Array.isArray(items))throw new Error(items.error||'加载商品列表失败');
+    state.feedUrl=url;
     state.dealsItems=featured(items);
     state.dealsMatched=items.length;
     state.dealsStats=JSON.parse(res.headers?.get?.('X-Goods-Meta')||'null');
     state.hasFeed=true;
+    // 仅在首屏仍有旧记录缺图时重试一次，不请求商品详情。
+    const page=state.dealsItems.slice(0,pageSize);
+    if(realAvailable('tb')&&page.some(needsImage)){
+      setTimeout(()=>refreshPageImages(page,request),1000);
+    }
     if(!state.dealsQuery&&!state.dealsCategory&&['all','drop'].includes(state.dealsTab)){
       state.ranking=items.filter(t=>t.drop_from_high_pct>0).slice(0,3);
     }
@@ -161,13 +168,40 @@ async function loadRecommendations(opts={}){
   if(state.view==='home')render();
 }
 
+// 补查仅针对没有原图的旧归档。已有图片由 productArt 直接渲染，无需等待。
+function needsImage(it){
+  return it.platform==='淘宝'&&!productImage(it);
+}
+async function refreshPageImages(page,request){
+  if(request!==feedRequest||!realAvailable('tb'))return;
+  const missing=page.filter(needsImage);
+  if(!missing.length)return;
+  try{
+    const ids=missing.map(it=>it.id).join(',');
+    const res=await fetch(state.feedUrl,{cache:'no-store',headers:{'X-Goods-Image-Ids':ids}});
+    if(!res.ok)return;
+    const rows=await readJSON(res);
+    if(request!==feedRequest||!Array.isArray(rows))return;
+    const images=new Map(rows.filter(it=>it.platform==='淘宝').map(it=>[String(it.id),productImage(it)]));
+    let changed=false;
+    for(const item of missing){
+      const url=images.get(String(item.id));
+      if(url&&!productImage(item)){
+        item.img=item.image_url=url;
+        changed=true;
+      }
+    }
+    if(changed&&state.view==='home')render();
+  }catch{} // 补图失败不影响价格和分页
+}
+
 function renderHero(){
   const st=state.dealsStats;
   const info=st?`追踪 <b>${num(st.comparable_count)}</b> 件商品<span class="low-info"><b>${num(st.low_count)}</b> 件处于近期低位</span>`:'查看近 30 天价格走势，找到入手好时机';
   const leaders=state.ranking;
   const board=leaders.length?leaders.map((it,i)=>`
     <button class="leader" data-rank="${i}" title="${esc(it.name)}">
-      <i>${i+1}</i><span class="leader-pic">${productArt(it)}</span>
+      <i>${i+1}</i><span class="leader-pic">${productArt(it,true)}</span>
       <span class="leader-info"><span>${esc(it.name)}</span><b>${money(it.current_price)}</b></span>
       <strong>${icon('trend',true)}${Number(it.drop_from_high_pct)}%</strong>
     </button>`).join(''):`<p class="muted">${state.dealsLoading||!apiStatus.checked?'正在读取价格记录…':'暂无降价商品'}</p>`;
@@ -234,7 +268,7 @@ function dealCardHTML(it,idx){
   const stamp=state.view==='saved'?`<small class="stamp">${esc((it.updated_at||'').slice(0,10))} 记录</small>`:'';
   const level=it.position==='低位'?'近期低位':high?'近期高位':it.position==='均值'?'价格适中':'记录中';
   return `<article class="goods">
-    <div class="picture">${productArt(it)}${badge}</div>
+    <div class="picture">${productArt(it,idx<5)}${badge}</div>
     ${savedButton(it,idx)}
     <div class="goods-body">
       <a class="goods-name card-stretch" href="${esc(href)}" title="查看详情 · ${esc(it.name)}">
@@ -291,9 +325,22 @@ function renderHome(){
   return (state.dealsQuery?'':renderHero())+renderCategories()+renderRecommendFeed();
 }
 
-function productArt(it, large=false){
-  const url=fixLiveImg(it.image_url);
-  return `<img class="goods-photo${url?'':' no-photo'}" src="${esc(url||'assets/placeholder.svg')}" alt="${url?esc(it.name):'暂无商品图片'}" loading="${large?'eager':'lazy'}" referrerpolicy="no-referrer">`;
+function fixLiveImg(value){
+  if(typeof value!=='string')return '';
+  const s=value.trim();
+  const full=s.startsWith('//')?'https:'+s:s;
+  if(!/^https?:\/\/[^/]/i.test(full)||/[\s\\\x00-\x1f]/.test(full))return '';
+  try{
+    const url=new URL(full);
+    return url.hostname&&!url.username&&!url.password?url.href:'';
+  }catch{return ''}
+}
+function productImage(it){
+  return fixLiveImg(it.img)||fixLiveImg(it.image_url)||fixLiveImg(it.pict_url);
+}
+function productArt(it, eager=false){
+  const url=productImage(it);
+  return `<img class="goods-photo${url?'':' no-photo'}" src="${esc(url||'assets/placeholder.svg')}" alt="${url?esc(it.name):'暂无商品图片'}" loading="${eager?'eager':'lazy'}" referrerpolicy="no-referrer">`;
 }
 document.addEventListener('error',e=>{
   const img=e.target;
@@ -421,11 +468,6 @@ async function routeProduct(){
     if(String(item.id)!==id||!item.name||!Array.isArray(item.history))throw new Error('商品信息与请求不符');
     if(request!==searchRequest)return;
     state.dealItem={...item,id,source,elite};
-    if(item.image_url&&!source){
-      for(const row of [...state.dealsItems,...state.ranking]){
-        if(savedMatch(row,item)&&!row.image_url)row.image_url=item.image_url;
-      }
-    }
   }catch(error){
     if(request!==searchRequest)return;
     state.goodsError=error.message;
@@ -474,7 +516,6 @@ function renderLivePriceChart(hist,currentPrice){
 }
 function renderLoading(){return '<div class="pagehead"><div class="eyebrow">LIVE SEARCH</div><h1>正在查询'+platformLabel(state.platform)+'联盟</h1><p class="intro">'+esc(state.query||'京粉精选')+'</p></div><section class="panel state-main"><div><div class="state-illustration"><span class="spinner"></span></div><h2>正在拉取真实商品数据…</h2><p class="query-text">请求走服务端代理，密钥不会暴露到浏览器。</p></div></section>'}
 function renderError(){return '<div class="pagehead"><div class="eyebrow">LIVE ERROR</div><h1>查询失败</h1></div><section class="panel state-main"><div><div class="state-illustration">'+icon('empty')+'</div><h2>未能获取实时数据</h2><p class="query-text">'+esc(state.error||'未知错误')+'</p><div class="state-actions"><button class="primary" data-do="retry">重试</button><button class="ghost" data-do="home">返回搜索</button></div></div></section>'}
-function fixLiveImg(u){if(!u)return '';const s=String(u).trim();const full=s.startsWith('//')?'https:'+s:s;return /^https?:\/\//i.test(full)?full:''}
 function liveActionKey(a){return a==='买'?'buy':a==='等'?'wait':a==='换'?'swap':'pending'}
 function liveHistoryBadge(hs){
  if(!hs||!hs.days)return '';
@@ -482,10 +523,10 @@ function liveHistoryBadge(hs){
  if(hs.days>=3&&hs.position==='高位')return '<span class="hist-badge high">高于低点 +'+hs.distance_to_low_pct+'% · '+hs.days+'天</span>';
  return '<span class="hist-badge">已记录 '+hs.days+' 天</span>';
 }
-function liveRowHTML(r,idx){const p=r.product||{},img=fixLiveImg(p.pict_url),disc=r.discount_pct!=null?r.discount_pct+'%':'未知';
+function liveRowHTML(r,idx){const p=r.product||{},disc=r.discount_pct!=null?r.discount_pct+'%':'未知';
  const volLabel=r.platform==='京东'?'30 天订单':'日推广销量';
  const good=p.good_rate!=null?'<span>好评率 <b>'+p.good_rate+'%</b></span>':'';
- const thumb=productArt({name:r.name,image_url:img});
+ const thumb=productArt({name:r.name,img:productImage(p)});
  const href=livePath(r);
 
  return '<article class="product-row"><span class="thumb">'+thumb+'<span class="rank">#'+String(idx+1).padStart(2,'0')+'</span></span><span><span class="rowtop"><span class="tag buy" style="background:#e6f3e6;color:#245b40">'+esc(r.platform)+'真实</span><span class="source">'+esc(p.nick||p.shop||p.brand||'官方联盟')+'</span>'+liveHistoryBadge(r.history_summary)+'</span><a class="rowname card-stretch" href="'+esc(href)+'">'+esc(r.name)+'</a><span class="reason">标价 '+money(r.price)+' → 券后 '+money(r.coupon_price)+'（省 '+disc+'） · 点击商品查看详情</span><span class="metrics-inline"><span>优惠 <b>'+disc+'</b></span><span>'+volLabel+' <b>'+(r.volume!=null?num(r.volume):'未知')+'</b></span>'+good+'<span>佣金 <b>'+(r.commission_rate!=null?r.commission_rate+'%':'未知')+'</b></span></span></span><span class="rowprice"><small>券后价</small><span class="money"><i>¥</i>'+(r.coupon_price!=null?r.coupon_price:'—')+'</span><small>标价 <span class="old">¥'+(r.price!=null?r.price:'—')+'</span></small><span class="score">划算分 '+f1(r.worth_score||0)+'</span><button type="button" class="card-action" style="margin-top:8px" data-live-idx="'+idx+'">看详情</button></span></article>'}
@@ -647,7 +688,11 @@ document.addEventListener('click',e=>{
       break;
     case 'retrygoods':routeProduct();break;
     case 'reload':loadRecommendations();break;
-    case 'more':state.visible+=pageSize;render();break;
+    case 'more':
+      state.visible+=pageSize;
+      render();
+      refreshPageImages(state.dealsItems.slice(state.visible-pageSize,state.visible),feedRequest);
+      break;
     case 'retry':runRealQuery(state.query,state.platform,state.elite);break;
     case 'guide':openGuide();break;
     case 'closemodal':G('guide').close();break;

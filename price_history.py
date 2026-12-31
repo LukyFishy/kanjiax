@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from goods_data import media_fields
+from goods_data import media_fields, product_image
 from engine import (
     analyze_price_history,
     apply_reference_history,
@@ -299,6 +299,7 @@ def _build_archive_index(directory, today):
     alias_days = {}
     items_days = {}
     items_meta = {}
+    latest_images = {}
     latest_date = ""
 
     for path in Path(directory).glob("*.json"):
@@ -331,6 +332,12 @@ def _build_archive_index(directory, today):
                 prev_item = item_bucket.get(day)
                 if prev_item is None or observed > prev_item[0]:
                     item_bucket[day] = (observed, price)
+                # 报价与图片单独取最新值，避免缺图的新报价覆盖同一商品的有效主图。
+                image = product_image(row)
+                if image:
+                    key = (row.get("platform") or "淘宝", row_item_id)
+                    if key not in latest_images or observed > latest_images[key][0]:
+                        latest_images[key] = (observed, image)
                 prev_meta = items_meta.get(row_item_id)
                 if prev_meta is None or observed > prev_meta[0]:
                     items_meta[row_item_id] = (observed, row)
@@ -342,6 +349,11 @@ def _build_archive_index(directory, today):
                 prev = bucket.get(day)
                 if prev is None or observed > prev[0]:
                     bucket[day] = (observed, price)
+
+    for item_id, (_, meta) in items_meta.items():
+        image = latest_images.get((meta.get("platform") or "淘宝", item_id))
+        if image:
+            meta["img"] = image[1]
 
     return {
         "alias_days": alias_days,

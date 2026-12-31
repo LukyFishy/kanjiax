@@ -254,13 +254,21 @@ const sandbox = {
   fetch: async () => ({ ok: false, status: 500, text: async () => "" }),
   URL,
 };
-vm.runInNewContext(idxCode + "\nthis.__test = { isTaobaoItemInput, fixLiveImg, liveRowHTML, renderReferenceHistory, openItem, state, livePath };", sandbox);
+vm.runInNewContext(idxCode + "\nthis.__test = { isTaobaoItemInput, fixLiveImg, productArt, liveRowHTML, renderReferenceHistory, openItem, state, livePath };", sandbox);
 const t = sandbox.__test;
 assert.equal(t.isTaobaoItemInput("xWbeg99sktqad9x5yOiQbxsAt9-djGP3KNH0Pkr4wRvHW3"), true);
 assert.equal(t.isTaobaoItemInput("123456"), true);
 assert.equal(t.isTaobaoItemInput("降噪耳机"), false);
 assert.equal(t.fixLiveImg("javascript:alert(1)"), "");
 assert.equal(t.fixLiveImg("//img.alicdn.com/a.jpg"), "https://img.alicdn.com/a.jpg");
+for(const url of ["https://", "https://bad:port/img", "https://x y/img", "https://a@b/img", "/relative.png", "data:image/png,x"]){
+  assert.equal(t.fixLiveImg(url), "");
+}
+const goods = {img:"//img.test/a.jpg", image_url:"https://img.test/b.jpg",name:"耳机"};
+assert.ok(t.productArt(goods).includes('src="https://img.test/a.jpg"'));
+assert.ok(t.productArt(goods,true).includes('src="https://img.test/a.jpg"'));
+assert.ok(t.productArt({...goods,img:" "}).includes('src="https://img.test/b.jpg"'));
+assert.ok(t.productArt({img:"javascript:alert(1)"}).includes("assets/placeholder.svg"));
 const rowHtml = t.liveRowHTML({ platform: "淘宝", name: "耳机", price: 100, coupon_price: 80, discount_pct: 20, product: { nick: '<img src=x onerror=alert(1)>' } }, 0);
 assert.ok(!rowHtml.includes("<img src=x"));
 assert.ok(rowHtml.includes("&lt;img src=x"));

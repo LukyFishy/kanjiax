@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor, wait
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote_plus, unquote, urlsplit, urlparse
@@ -465,7 +466,104 @@ POST_ROUTES = {
 }
 
 
-def api_goods(query=None):
+# 只为旧归档缺图的可见商品补查。动态 ID 可能逐次变化，不能按批量响应顺序配图。
+_MEDIA_PAGE = 20
+_MEDIA_POOL = ThreadPoolExecutor(max_workers=5, thread_name_prefix="goods-media")
+_MEDIA_LOCK = threading.Lock()
+_MEDIA_PENDING = {}
+_MEDIA_CACHE = TTLCache(ttl=1800, max_items=2048)
+_MEDIA_LIMITER = RateLimiter(limit=60, window=60)
+
+
+def _lookup_media(adapter, item_id):
+    try:
+        product = next((p for p in adapter.item_info(item_id)
+                        if str(p.get("id")) == item_id), None)
+        if product:
+            media = media_fields(product)
+            if any(media.values()):
+                _MEDIA_CACHE.set(item_id, media)
+                return media
+    except Exception:
+        pass  # 联盟不可用时仍可展示归档价格
+    return {}
+
+
+def _media_job(adapter, item_id, limiter, ip):
+    # 合并刷新、并发列表与详情对同一 ID 的请求，限制慢上游造成的排队。
+    with _MEDIA_LOCK:
+        job = _MEDIA_PENDING.get(item_id)
+        if job is not None:
+            return job
+        if len(_MEDIA_PENDING) >= 2 * _MEDIA_PAGE or not limiter.allow(ip):
+            return None
+        job = _MEDIA_POOL.submit(_lookup_media, adapter, item_id)
+        _MEDIA_PENDING[item_id] = job
+
+    def finished(_):
+        with _MEDIA_LOCK:
+            _MEDIA_PENDING.pop(item_id, None)
+
+    job.add_done_callback(finished)
+    return job
+
+
+def _first_page_ids(items, data):
+    # 与首页 featured() 一致，综合推荐会先穿插五个不同分类。
+    chosen = set()
+    if data["tab"] == "all" and not data["category"] and not data["query"]:
+        categories = set()
+        for item in items:
+            if item["category"] not in categories:
+                categories.add(item["category"])
+                chosen.add(item["id"])
+                if len(chosen) == 5:
+                    break
+    for item in items:
+        chosen.add(item["id"])
+        if len(chosen) >= _MEDIA_PAGE:
+            break
+    return chosen
+
+
+def _apply_media(item, media):
+    if not item["img"]:
+        item["img"] = item["image_url"] = media.get("image_url")
+    if "original_url" in item and not item["original_url"]:
+        item["original_url"] = media.get("original_url")
+
+
+def _fill_media(items, ip, *, visible=None):
+    """归档图片优先。列表与详情各自能够从空缓存加载，补图不改价格或排序。"""
+    detail = visible is None
+    pending = {}
+    missing = []
+    for item in items:
+        if item["img"] and (not detail or item["original_url"]):
+            continue
+        key = item["id"]
+        if item["platform"] != "淘宝" or not _looks_like_item_id(key):
+            continue
+        _apply_media(item, _MEDIA_CACHE.get(key) or {})
+        needs_link = detail and not item["original_url"]
+        needs_image = not item["img"] and (detail or key in visible)
+        if needs_link or needs_image:
+            missing.append(item)
+    if not missing:
+        return
+    adapter = TbkAdapter.load()
+    if not adapter.configured():
+        return
+    for item in missing:
+        job = _media_job(adapter, item["id"], LIMITER if detail else _MEDIA_LIMITER, ip)
+        if job is not None:
+            pending[job] = item
+    done, _ = wait(pending, timeout=None if detail else 3)
+    for job in done:
+        _apply_media(pending[job], job.result())
+
+
+def api_goods(query=None, ip="local", image_ids=""):
     """列表直接返回数组，首页所需的匹配量与全库统计另放在响应头。"""
     query = query or {}
     data = summarize_archive_deals(
@@ -476,11 +574,9 @@ def api_goods(query=None):
     stats = data["stats"]
     meta = {key: stats[key] for key in ("comparable_count", "low_count", "latest_date")}
     items = [goods_record(row) for row in data["items"]]
-    for item in items:
-        if item["platform"] == "淘宝" and not item["image_url"]:
-            media = CACHE.get(("goods_media", item["id"]))
-            if media:
-                item["image_url"] = media["image_url"]
+    # 分页提示只影响旧数据补图的优先级，不改变过滤、顺序或返回的商品数组。
+    visible = set(image_ids.split(",")[:_MEDIA_PAGE]) if image_ids else _first_page_ids(items, data)
+    _fill_media(items, ip, visible=visible)
     return items, meta
 
 
@@ -495,24 +591,7 @@ def api_goods_detail(item_id, query, ip):
         if not record:
             return {"error": "未找到这件商品的归档记录"}, 404
         result = goods_record(record, detail=True)
-        if (record["platform"] == "淘宝" and _looks_like_item_id(item_id)
-                and (not result["image_url"] or not result["original_url"])):
-            # 旧记录缺图或原链接时只补全媒体信息，不用实时价格覆盖归档价。
-            key = ("goods_media", item_id)
-            media = CACHE.get(key)
-            if media is None:
-                adapter = TbkAdapter.load()
-                if adapter.configured() and LIMITER.allow(ip):
-                    try:
-                        product = next((p for p in adapter.item_info(item_id)
-                                        if str(p["id"]) == item_id), None)
-                        if product:
-                            media = media_fields(product)
-                            CACHE.set(key, media)
-                    except Exception:
-                        pass  # 上游不可用时仍可查阅本地价格
-            for field, value in (media or {}).items():
-                result[field] = result[field] or value
+        _fill_media([result], ip)
         return result, 200
 
     elite = query.get("elite", ["1"])[0]
@@ -562,14 +641,14 @@ class GoodsHandler(BaseHTTPRequestHandler):
         else:
             self._json({"error": "未知接口"}, 404)
             return
+        ip = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
         try:
             if item_id is None:
-                items, stats = api_goods(query)
+                items, stats = api_goods(query, ip, self.headers.get("X-Goods-Image-Ids", ""))
                 self._json(items, headers={"X-Goods-Meta": json.dumps(stats, separators=(",", ":"))})
             elif not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", item_id):
                 self._json({"error": "无效的商品 ID"}, 400)
             else:
-                ip = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
                 data, status = api_goods_detail(item_id, query, ip)
                 self._json(data, status)
         except Exception:
